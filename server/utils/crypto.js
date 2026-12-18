@@ -1,53 +1,28 @@
-const crypto = require('crypto');
-require('dotenv').config();
-
-// Enforce AES-256-CBC requirements
-const ALGORITHM = 'aes-256-cbc';
-const ENCRYPTION_KEY = Buffer.from(process.env.ENCRYPTION_KEY || '1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef', 'hex');
-
-/**
- * Hashes a password using SHA256 (Strictly following FR6)
- * @param {string} password - The plain text password
- * @returns {string} - The SHA256 hashed password
- */
-const hashPassword = (password) => {
-    return crypto.createHash('sha256').update(password).digest('hex');
-};
-
-/**
- * Encrypts sensitive text using AES256
- * @param {string} text - The plain text to encrypt (e.g., contact number)
- * @returns {string} - The initialization vector (IV) and encrypted string joined by a colon
- */
-const encryptData = (text) => {
-    if (!text) return text;
-    // Generate a random 16-byte initialization vector for each encryption
-    const iv = crypto.randomBytes(16);
-    const cipher = crypto.createCipheriv(ALGORITHM, ENCRYPTION_KEY, iv);
-    
-    let encrypted = cipher.update(text, 'utf8', 'hex');
-    encrypted += cipher.final('hex');
-    
-    // Store the IV along with the encrypted data to allow decryption
-    return `${iv.toString('hex')}:${encrypted}`;
-};
-
-/**
- * Decrypts AES256 encrypted text
- * @param {string} encryptedText - The encrypted string containing the IV
- * @returns {string} - The decrypted plain text
- */
-const decryptData = (encryptedText) => {
-    if (!encryptedText || !encryptedText.includes(':')) return encryptedText;
-    
-    const [ivHex, encrypted] = encryptedText.split(':');
-    const iv = Buffer.from(ivHex, 'hex');
-    const decipher = crypto.createDecipheriv(ALGORITHM, ENCRYPTION_KEY, iv);
-    
-    let decrypted = decipher.update(encrypted, 'hex', 'utf8');
-    decrypted += decipher.final('utf8');
-    
-    return decrypted;
-};
-
-module.exports = { hashPassword, encryptData, decryptData };
+const crypto = require('node:crypto');
+require('../config/env');
+function getKey() {
+    const raw=process.env.ENCRYPTION_KEY || '';
+    if(!/^[a-f0-9]{64}$/i.test(raw))throw Error('Invalid encryption key');
+    return Buffer.from(raw,'hex');
+}
+// SHA256 retained for FR6; changes to password hash algorithm need specification approval.
+const hashPassword=password=>crypto.createHash('sha256').update(password).digest('hex');
+function encryptData(text) {
+    if(!text)return text;
+    const iv=crypto.randomBytes(12);
+    const cipher=crypto.createCipheriv('aes-256-gcm',getKey(),iv);
+    const data=Buffer.concat([cipher.update(text,'utf8'),cipher.final()]);
+    return ['v2',iv.toString('hex'),cipher.getAuthTag().toString('hex'),data.toString('hex')].join(':');
+}
+function decryptData(text) {
+    if(!text||!text.includes(':'))return text;
+    const parts=text.split(':');
+    if(parts[0]==='v2'){
+        const cipher=crypto.createDecipheriv('aes-256-gcm',getKey(),Buffer.from(parts[1],'hex'));
+        cipher.setAuthTag(Buffer.from(parts[2],'hex'));
+        return Buffer.concat([cipher.update(Buffer.from(parts[3],'hex')),cipher.final()]).toString('utf8');
+    }
+    const cipher=crypto.createDecipheriv('aes-256-cbc',getKey(),Buffer.from(parts[0],'hex'));
+    return Buffer.concat([cipher.update(Buffer.from(parts[1],'hex')),cipher.final()]).toString('utf8');
+}
+module.exports={hashPassword,encryptData,decryptData};

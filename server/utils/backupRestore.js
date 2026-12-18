@@ -1,223 +1,86 @@
-const fs = require('fs');
-const path = require('path');
-const AdmZip = require('adm-zip');
-const db = require('../config/db');
-
-const BACKUP_DIR = path.join(__dirname, '..', 'backups');
-const UPLOADS_DIR = path.join(__dirname, '..', 'uploads');
-
-// Ensure backups directory exists
-if (!fs.existsSync(BACKUP_DIR)) {
-    fs.mkdirSync(BACKUP_DIR, { recursive: true });
+const fs=require('node:fs');
+const path=require('node:path');
+const {spawn}=require('node:child_process');
+const AdmZip=require('adm-zip');
+const db=require('../config/db');
+const {xamppRoot}=require('../config/env');
+const {seal,open}=require('./fileCrypto');
+const {verifyXamppConnection}=require('../config/xampp');
+const BACKUP_DIR=path.join(__dirname,'..','backups');
+const UPLOADS_DIR=path.join(__dirname,'..','uploads');
+const allowed=/^backup_[0-9T.Z-]+\.zip$/;
+fs.mkdirSync(BACKUP_DIR,{recursive:true});
+let active=false;
+function mysqlTool(name,args,input){
+    const binary=path.join(xamppRoot,'mysql','bin',name+(process.platform==='win32'?'.exe':''));
+    if(!fs.existsSync(binary))throw new Error('XAMPP database client tool not found.');
+    return new Promise((resolve,reject)=>{
+        const proc=spawn(binary,['--no-defaults','--host=127.0.0.1','--port=3306','--protocol=TCP','--user='+process.env.DB_USER,'--max-allowed-packet=64M',...args],{env:{...process.env,MYSQL_PWD:process.env.DB_PASSWORD||''},windowsHide:true,stdio:['pipe','pipe','pipe']});
+        const chunks=[];proc.stdout.on('data',chunk=>chunks.push(chunk));proc.stderr.resume();
+        proc.once('error',reject);proc.stdin.on('error',()=>{});
+        proc.once('close',code=>code===0?resolve(Buffer.concat(chunks)):reject(new Error(name+' failed. Verify XAMPP privileges, connection and packet settings.')));
+        proc.stdin.end(input);
+    });
 }
-
-/**
- * Programmatically dumps all database tables (schema and data) into a SQL string.
- * This is pure JavaScript and does not require mysqldump to be installed.
- */
-async function generateSqlDump() {
-    let sqlDump = `-- E-Serbisyo Database Backup\n`;
-    sqlDump += `-- Generated: ${new Date().toISOString()}\n\n`;
-    sqlDump += `SET FOREIGN_KEY_CHECKS = 0;\n\n`;
-
-    // 1. Get all base tables
-    const [tables] = await db.query("SHOW FULL TABLES WHERE Table_type = 'BASE TABLE'");
-    for (const tableObj of tables) {
-        const tableName = Object.values(tableObj)[0];
-        sqlDump += `-- -----------------------------------------------------\n`;
-        sqlDump += `-- Table Structure for \`${tableName}\`\n`;
-        sqlDump += `-- -----------------------------------------------------\n`;
-        sqlDump += `DROP TABLE IF EXISTS \`${tableName}\`;\n`;
-
-        // Get Create Table script
-        const [createTableResult] = await db.query(`SHOW CREATE TABLE \`${tableName}\``);
-        const createTableSql = createTableResult[0]['Create Table'];
-        sqlDump += `${createTableSql};\n\n`;
-
-        // Get Data
-        const [rows] = await db.query(`SELECT * FROM \`${tableName}\``);
-        if (rows.length > 0) {
-            sqlDump += `-- Data Dump for \`${tableName}\`\n`;
-            sqlDump += `INSERT INTO \`${tableName}\` VALUES \n`;
-            
-            const valueStrings = [];
-            for (const row of rows) {
-                const values = Object.values(row).map(val => {
-                    if (val === null) return 'NULL';
-                    if (val instanceof Date) {
-                        // Format dates to MySQL standard format
-                        return `'${val.toISOString().slice(0, 19).replace('T', ' ')}'`;
-                    }
-                    if (typeof val === 'object') {
-                        // JSON column
-                        const escapedJson = JSON.stringify(val).replace(/(['\\])/g, '\\$1');
-                        return `'${escapedJson}'`;
-                    }
-                    if (typeof val === 'string') {
-                        // Escape single quotes and backslashes
-                        const escapedStr = val.replace(/(['\\])/g, '\\$1');
-                        return `'${escapedStr}'`;
-                    }
-                    if (typeof val === 'boolean') {
-                        return val ? '1' : '0';
-                    }
-                    return val;
-                });
-                valueStrings.push(`(${values.join(', ')})`);
+function safeEntries(zip){
+    for(const entry of zip.getEntries()){
+        const name=entry.entryName;
+        if(name.includes('\\')||name.startsWith('/')||name.split('/').some(p=>p==='..')||(!name.startsWith('uploads/')&&name!=='backup.sql'))throw new Error('Invalid backup archive entry.');
+    }
+}
+async function createBackupInternal(){
+    await verifyXamppConnection(db);
+    const filename='backup_'+new Date().toISOString().replace(/[:.]/g,'-')+'.zip';
+    const destination=path.join(BACKUP_DIR,filename);
+    const sql=await mysqlTool('mysqldump',['--single-transaction','--quick','--skip-lock-tables','--hex-blob','--skip-extended-insert','--default-character-set=utf8mb4',process.env.DB_NAME]);
+    if(!sql.length)throw new Error('Database dump is empty.');
+    const inner=new AdmZip();inner.addFile('backup.sql',sql);
+    if(fs.existsSync(UPLOADS_DIR))inner.addLocalFolder(UPLOADS_DIR,'uploads');
+    const outer=new AdmZip();outer.addFile('backup.enc',seal(inner.toBuffer(),'eserbisyo-backup-v2'));
+    outer.addFile('README.txt',Buffer.from('E-Serbisyo encrypted database + legacy files backup. Restore using the original encryption key and the Super Admin console.'));
+    const temp=destination+'.tmp';try{fs.writeFileSync(temp,outer.toBuffer(),{flag:'wx'});fs.renameSync(temp,destination);}finally{if(fs.existsSync(temp))fs.unlinkSync(temp);}
+    return {success:true,filename,path:destination};
+}
+async function createBackup(){
+    if(active)throw new Error('Another backup or restore is in progress.');
+    active=true;try{return await createBackupInternal();}finally{active=false;}
+}
+function listBackups(){
+    return fs.readdirSync(BACKUP_DIR).filter(f=>allowed.test(f)).map(filename=>{const stat=fs.statSync(path.join(BACKUP_DIR,filename));return {filename,size:stat.size,createdAt:stat.mtime};}).sort((a,b)=>b.createdAt-a.createdAt);
+}
+function readBackup(filename){
+    if(!allowed.test(filename))throw new Error('Invalid backup filename.');
+    const outer=new AdmZip(path.join(BACKUP_DIR,filename));
+    const encrypted=outer.getEntry('backup.enc');
+    if(!encrypted)throw new Error('Legacy unencrypted backups require an offline manual restore. Create a new encrypted backup before using this utility.');
+    const zip=new AdmZip(open(encrypted.getData(),'eserbisyo-backup-v2'));
+    safeEntries(zip);
+    const sql=zip.getEntry('backup.sql');if(!sql||!sql.getData().length)throw new Error('Backup contains no SQL dump.');
+    return {zip,sql:sql.getData()};
+}
+async function restoreBackup(filename){
+    if(active)throw new Error('Another backup or restore is in progress.');
+    active=true;
+    try{
+        await verifyXamppConnection(db);
+        const {zip,sql}=readBackup(filename);
+        const safety=await createBackupInternal();
+        try{
+            await mysqlTool('mysql',['--binary-mode','--default-character-set=utf8mb4',process.env.DB_NAME],sql);
+            for(const entry of zip.getEntries()){
+                if(entry.isDirectory||!entry.entryName.startsWith('uploads/'))continue;
+                const dest=path.resolve(UPLOADS_DIR,entry.entryName.slice('uploads/'.length));
+                if(!dest.startsWith(path.resolve(UPLOADS_DIR)+path.sep))throw new Error('Invalid upload path.');
+                fs.mkdirSync(path.dirname(dest),{recursive:true});fs.writeFileSync(dest,entry.getData());
             }
-            sqlDump += `${valueStrings.join(',\n')};\n\n`;
-        }
-    }
-
-    sqlDump += `SET FOREIGN_KEY_CHECKS = 1;\n`;
-    return sqlDump;
+        }catch(e){throw new Error('Restore did not finish. Stop the application and review the pre-restore backup '+safety.filename+' before retrying.');}
+        return {success:true,safetyBackup:safety.filename};
+    }finally{active=false;}
 }
-
-/**
- * Creates a backup ZIP containing the database SQL dump and all files in server/uploads.
- */
-async function createBackup() {
-    const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-    const filename = `backup_${timestamp}.zip`;
-    const zipPath = path.join(BACKUP_DIR, filename);
-
-    // 1. Generate database dump
-    const sqlDump = await generateSqlDump();
-    const tempSqlPath = path.join(BACKUP_DIR, 'backup.sql');
-    fs.writeFileSync(tempSqlPath, sqlDump, 'utf8');
-
-    try {
-        const zip = new AdmZip();
-
-        // 2. Add SQL Dump to Zip
-        zip.addLocalFile(tempSqlPath);
-
-        // 3. Add uploads folder contents
-        if (fs.existsSync(UPLOADS_DIR)) {
-            const files = fs.readdirSync(UPLOADS_DIR);
-            for (const file of files) {
-                const filePath = path.join(UPLOADS_DIR, file);
-                const stat = fs.statSync(filePath);
-                if (stat.isFile()) {
-                    zip.addLocalFile(filePath, 'uploads');
-                }
-            }
-        }
-
-        // 4. Write zip file to disk
-        zip.writeZip(zipPath);
-        return { success: true, filename, path: zipPath };
-    } finally {
-        // Clean up temp SQL file
-        if (fs.existsSync(tempSqlPath)) {
-            fs.unlinkSync(tempSqlPath);
-        }
-    }
+function deleteBackup(filename){
+    if(active)throw new Error('A backup or restore is in progress.');
+    if(!allowed.test(filename))throw new Error('Invalid backup filename.');
+    const file=path.join(BACKUP_DIR,filename);
+    if(!fs.existsSync(file))return false;fs.unlinkSync(file);return true;
 }
-
-/**
- * Lists all backups present in the backups folder.
- */
-function listBackups() {
-    if (!fs.existsSync(BACKUP_DIR)) return [];
-    
-    return fs.readdirSync(BACKUP_DIR)
-        .filter(file => file.startsWith('backup_') && file.endsWith('.zip'))
-        .map(file => {
-            const filePath = path.join(BACKUP_DIR, file);
-            const stat = fs.statSync(filePath);
-            return {
-                filename: file,
-                size: stat.size,
-                createdAt: stat.mtime
-            };
-        })
-        .sort((a, b) => b.createdAt - a.createdAt); // Newest first
-}
-
-/**
- * Restores database tables and uploads from a backup ZIP.
- * WARNING: This overrides existing tables and files.
- */
-async function restoreBackup(filename) {
-    const zipPath = path.join(BACKUP_DIR, filename);
-    if (!fs.existsSync(zipPath)) {
-        throw new Error('Backup file not found.');
-    }
-
-    const tempExtractDir = path.join(BACKUP_DIR, 'temp_extract');
-    if (fs.existsSync(tempExtractDir)) {
-        fs.rmSync(tempExtractDir, { recursive: true, force: true });
-    }
-    fs.mkdirSync(tempExtractDir);
-
-    try {
-        const zip = new AdmZip(zipPath);
-        zip.extractAllTo(tempExtractDir, true);
-
-        // 1. Restore Database from backup.sql
-        const sqlPath = path.join(tempExtractDir, 'backup.sql');
-        if (fs.existsSync(sqlPath)) {
-            const sqlContent = fs.readFileSync(sqlPath, 'utf8');
-
-            // Split SQL content by statement end (semicolon + newline)
-            const queries = sqlContent
-                .split(/;(?:\r?\n)+/)
-                .map(q => q.trim())
-                .filter(q => q.length > 0 && !q.startsWith('--'));
-
-            // Run database queries statement-by-statement inside a connection pool
-            const connection = await db.getConnection();
-            try {
-                await connection.query('SET FOREIGN_KEY_CHECKS = 0');
-                for (const query of queries) {
-                    await connection.query(query);
-                }
-                await connection.query('SET FOREIGN_KEY_CHECKS = 1');
-            } finally {
-                connection.release();
-            }
-        }
-
-        // 2. Restore Uploaded Files
-        const extractedUploadsDir = path.join(tempExtractDir, 'uploads');
-        if (fs.existsSync(extractedUploadsDir)) {
-            if (!fs.existsSync(UPLOADS_DIR)) {
-                fs.mkdirSync(UPLOADS_DIR, { recursive: true });
-            }
-
-            const files = fs.readdirSync(extractedUploadsDir);
-            for (const file of files) {
-                const sourcePath = path.join(extractedUploadsDir, file);
-                const destPath = path.join(UPLOADS_DIR, file);
-                fs.copyFileSync(sourcePath, destPath);
-            }
-        }
-
-        return { success: true };
-    } finally {
-        // Clean up temp extraction folder
-        if (fs.existsSync(tempExtractDir)) {
-            fs.rmSync(tempExtractDir, { recursive: true, force: true });
-        }
-    }
-}
-
-/**
- * Deletes a backup ZIP file from storage.
- */
-function deleteBackup(filename) {
-    const filePath = path.join(BACKUP_DIR, filename);
-    if (fs.existsSync(filePath)) {
-        fs.unlinkSync(filePath);
-        return true;
-    }
-    return false;
-}
-
-module.exports = {
-    createBackup,
-    listBackups,
-    restoreBackup,
-    deleteBackup
-};
+module.exports={createBackup,listBackups,restoreBackup,deleteBackup};

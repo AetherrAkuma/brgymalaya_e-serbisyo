@@ -2,8 +2,10 @@ import { useState, useEffect } from 'react';
 import { 
   Box, Paper, Typography, Table, TableBody, TableCell, TableContainer, 
   TableHead, TableRow, Chip, Button, CircularProgress, Dialog, DialogTitle, 
-  DialogContent, DialogActions, Grid, Divider, Stack, TextField, InputAdornment, Tooltip, IconButton, useTheme
+  DialogContent, DialogActions, Grid, Divider, Stack, TextField, InputAdornment, Tooltip, IconButton, useTheme,
+  Card
 } from '@mui/material';
+import {formatPhilippineTime} from '../../utils/philippineTime';
 
 // Icons for a professional civic look
 import VisibilityIcon from '@mui/icons-material/Visibility';
@@ -21,13 +23,15 @@ import DescriptionIcon from '@mui/icons-material/Description';
 import FilterListIcon from '@mui/icons-material/FilterList';
 
 import api from '../../utils/axios';
+import { useSnackbar } from '../../context/SnackbarContext.jsx';
 
 export default function RequestsQueue() {
+  const showSnackbar = useSnackbar();
   const theme = useTheme();
   const [requests, setRequests] = useState([]);
   const [filteredRequests, setFilteredRequests] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [isProcessing, setIsProcessing] = useState(false);
+  const [processingAction, setProcessingAction] = useState(null);
   const [searchQuery, setSearchQuery] = useState('');
   
   // Modal States
@@ -38,6 +42,8 @@ export default function RequestsQueue() {
   
   // Data & Preview States
   const [extraFiles, setExtraFiles] = useState([]);
+  const [history,setHistory]=useState(null);
+  const [historyError,setHistoryError]=useState('');
   const [previewUrl, setPreviewUrl] = useState(null);
   const [previewType, setPreviewType] = useState(null);
   const [rejectionReason, setRejectionReason] = useState('');
@@ -87,6 +93,8 @@ export default function RequestsQueue() {
   const handleOpenReview = async (req) => {
     setSelectedReq(req);
     setReviewModalOpen(true);
+    setHistory(null);setHistoryError('');setExtraFiles([]);
+    api.get(`/admin/requests/${req.request_id}/history`).then(r=>setHistory(r.data.data)).catch(()=>setHistoryError('Could not load history. Close and reopen the request to retry.'));
     try {
       const res = await api.get(`/admin/request-files/${req.reference_no}`);
       setExtraFiles(res.data.files);
@@ -100,12 +108,12 @@ export default function RequestsQueue() {
       const response = await api.get(`/admin/view-file/${filename}`, { responseType: 'blob' });
       setPreviewUrl(URL.createObjectURL(response.data));
       setPreviewType(filename.toLowerCase().includes('.pdf') ? 'pdf' : 'image');
-    } catch (err) { alert("Access Denied: Could not decrypt sensitive document."); }
+    } catch { showSnackbar("Access Denied: Could not decrypt sensitive document.", "error"); }
   };
 
   const handleVerify = async (action) => {
-    if (action === 'Reject' && !rejectionReason.trim()) return alert("Please provide a reason.");
-    setIsProcessing(true);
+    if (action === 'Reject' && !rejectionReason.trim()) return showSnackbar("Please provide a reason.", "warning");
+    setProcessingAction('verify');
     try {
       await api.put(`/requests/${selectedReq.request_id}/verify`, { 
         action, 
@@ -113,13 +121,14 @@ export default function RequestsQueue() {
       });
       handleCloseAll();
       fetchRequests();
-    } catch (err) { alert("Processing failed."); } 
-    finally { setIsProcessing(false); }
+      showSnackbar(`Request ${action === 'Approve' ? 'approved' : 'rejected'} successfully.`, "success");
+    } catch (err) { showSnackbar(err.response?.data?.message || "Processing failed.", "error"); } 
+    finally { setProcessingAction(null); }
   };
 
   const handleProcessPayment = async () => {
-    if (!paymentData.or_number || !paymentData.amount_received) return alert("Required fields missing.");
-    setIsProcessing(true);
+    if (!paymentData.or_number || !paymentData.amount_received) return showSnackbar("Required fields missing.", "warning");
+    setProcessingAction('payment');
     try {
       await api.put(`/payments/${selectedReq.request_id}`, {
         or_number: paymentData.or_number,
@@ -127,12 +136,32 @@ export default function RequestsQueue() {
       });
       handleCloseAll();
       fetchRequests();
-    } catch (err) { alert(err.response?.data?.message || "Payment encoding failed."); } 
-    finally { setIsProcessing(false); }
+      showSnackbar("Payment recorded successfully.", "success");
+    } catch (err) { showSnackbar(err.response?.data?.message || "Payment encoding failed.", "error"); } 
+    finally { setProcessingAction(null); }
+  };
+
+  const handleProcessExemption = async () => {
+    if (!selectedReq) return;
+    setProcessingAction('exempt');
+    try {
+      const payorName = `${selectedReq.first_name} ${selectedReq.last_name}`;
+      await api.post(`/payments/exempt/${selectedReq.request_id}`, {
+        payor_name: payorName,
+        or_number: paymentData.or_number || undefined
+      });
+      handleCloseAll();
+      fetchRequests();
+      showSnackbar("Document exempted from fee successfully under RA 11261.", "success");
+    } catch (err) {
+      showSnackbar(err.response?.data?.message || "Exemption failed.", "error");
+    } finally {
+      setProcessingAction(null);
+    }
   };
 
   const handlePrintPDF = async (id, refNo) => {
-    setIsProcessing(true);
+    setProcessingAction('print');
     try {
       const res = await api.get(`/requests/${id}/generate-pdf`, { responseType: 'blob' });
       const url = window.URL.createObjectURL(new Blob([res.data], { type: 'application/pdf' }));
@@ -142,18 +171,19 @@ export default function RequestsQueue() {
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
-    } catch (err) { 
-        alert("Print Error: Ensure the template and signature are vaulted in the Catalog."); 
-    } finally { setIsProcessing(false); }
+    } catch {
+        showSnackbar("Print Error: Ensure the template and signature are vaulted in the Catalog.", "error"); 
+    } finally { setProcessingAction(null); }
   };
 
   const handleUpdateStatus = async (id, endpoint) => {
-    setIsProcessing(true);
+    setProcessingAction(endpoint);
     try {
       await api.put(`/requests/${id}/${endpoint}`);
       fetchRequests();
-    } catch (err) { alert("Update failed."); } 
-    finally { setIsProcessing(false); }
+      showSnackbar(`Status updated successfully.`, "success");
+    } catch (err) { showSnackbar(err.response?.data?.message || "Update failed.", "error"); } 
+    finally { setProcessingAction(null); }
   };
 
   const getStatusChip = (status) => {
@@ -207,8 +237,8 @@ export default function RequestsQueue() {
         </Stack>
       </Stack>
 
-      {/* QUEUE TABLE */}
-      <TableContainer component={Paper} elevation={0} sx={{ borderRadius: 4, border: '1px solid #e2e8f0', overflow: 'hidden' }}>
+      {/* QUEUE TABLE (Desktop) */}
+      <TableContainer component={Paper} elevation={0} sx={{ borderRadius: 4, border: '1px solid #e2e8f0', overflowX: 'auto', display: { xs: 'none', md: 'block' } }}>
         <Table>
           <TableHead sx={{ bgcolor: '#f8fafc' }}>
             <TableRow>
@@ -232,14 +262,26 @@ export default function RequestsQueue() {
                     '&:last-child td': { border: 0 }
                 }}
               >
-                <TableCell sx={{ fontWeight: 'bold', color: theme.palette.primary.main }}>{row.reference_no}</TableCell>
+                <TableCell sx={{ fontWeight: 'bold' }}>
+                  <Stack direction="row" spacing={1} alignItems="center">
+                    <span style={{ color: theme.palette.primary.main }}>{row.reference_no}</span>
+                    {row.reference_no.startsWith('WLK-') && (
+                      <Chip label="WALK-IN" size="small" sx={{ bgcolor: '#e0f7fa', color: '#006064', fontWeight: 'bold', fontSize: '0.65rem', height: 18, borderRadius: '4px' }} />
+                    )}
+                  </Stack>
+                </TableCell>
                 <TableCell>
                     <Typography variant="body2" fontWeight="600">{row.first_name} {row.last_name}</Typography>
                 </TableCell>
                 <TableCell>
                     <Stack direction="row" spacing={1} alignItems="center">
                         <DescriptionIcon sx={{ fontSize: 18, color: 'text.secondary' }} />
-                        <Typography variant="body2">{row.type_name}</Typography>
+                        <Box>
+                          <Typography variant="body2" display="inline">{row.type_name}</Typography>
+                          {row.purpose && row.purpose.includes('[FIRST-TIME JOBSEEKER]') && (
+                            <Chip label="JOBSEEKER (RA 11261)" size="small" sx={{ bgcolor: '#e0f2fe', color: '#0369a1', fontWeight: 'bold', fontSize: '0.65rem', height: 18, borderRadius: '4px', ml: 1 }} />
+                          )}
+                        </Box>
                     </Stack>
                 </TableCell>
                 <TableCell>
@@ -249,30 +291,29 @@ export default function RequestsQueue() {
                 <TableCell align="center">
                   <Stack direction="row" spacing={1} justifyContent="center">
                     
-                    {/* Role & Status Based Workflow */}
                     {row.request_status === 'Pending' && isSecretaryOrAdmin && (
-                        <Button variant="contained" color="warning" size="small" onClick={() => handleOpenReview(row)} sx={{ borderRadius: '8px', fontWeight: 'bold', px: 2 }}>Review</Button>
+                        <Button variant="contained" color="warning" size="small" onClick={() => handleOpenReview(row)} disabled={!!processingAction} sx={{ borderRadius: '8px', fontWeight: 'bold', px: 2 }}>Review</Button>
                     )}
 
                     {row.request_status === 'For Payment' && isTreasurerOrAdmin && (
-                        <Button variant="contained" color="info" size="small" startIcon={<PaymentsOutlinedIcon />} onClick={() => { setSelectedReq(row); setPaymentModalOpen(true); }} sx={{ borderRadius: '8px', fontWeight: 'bold' }}>
+                        <Button variant="contained" color="info" size="small" startIcon={<PaymentsOutlinedIcon />} onClick={() => { setSelectedReq(row); setPaymentModalOpen(true); }} disabled={!!processingAction} sx={{ borderRadius: '8px', fontWeight: 'bold' }}>
                             Collect
                         </Button>
                     )}
 
                     {row.request_status === 'Processing' && isSecretaryOrAdmin && (
                         <>
-                            <Button variant="contained" size="small" sx={{ bgcolor: '#6366f1', '&:hover': { bgcolor: '#4f46e5' }, borderRadius: '8px', fontWeight: 'bold' }} startIcon={<PrintIcon />} onClick={() => handlePrintPDF(row.request_id, row.reference_no)} disabled={isProcessing}>
+                            <Button variant="contained" size="small" sx={{ bgcolor: '#6366f1', '&:hover': { bgcolor: '#4f46e5' }, borderRadius: '8px', fontWeight: 'bold' }} startIcon={processingAction === 'print' ? <CircularProgress size={18} color="inherit" /> : <PrintIcon />} onClick={() => handlePrintPDF(row.request_id, row.reference_no)} disabled={!!processingAction} className={processingAction === 'print' ? 'btn-loading' : ''}>
                                 Print
                             </Button>
-                            <Button variant="contained" size="small" color="primary" startIcon={<TaskAltIcon />} onClick={() => handleUpdateStatus(row.request_id, 'ready')} sx={{ borderRadius: '8px', fontWeight: 'bold' }}>
+                            <Button variant="contained" size="small" color="primary" startIcon={processingAction === 'ready' ? <CircularProgress size={18} color="inherit" /> : <TaskAltIcon />} onClick={() => handleUpdateStatus(row.request_id, 'ready')} disabled={!!processingAction} className={processingAction === 'ready' ? 'btn-loading' : ''} sx={{ borderRadius: '8px', fontWeight: 'bold' }}>
                                 Mark Ready
                             </Button>
                         </>
                     )}
 
                     {row.request_status === 'Ready for Pickup' && isSecretaryOrAdmin && (
-                        <Button variant="contained" size="small" color="success" startIcon={<AssignmentTurnedInIcon />} onClick={() => handleUpdateStatus(row.request_id, 'issue')} sx={{ borderRadius: '8px', fontWeight: 'bold' }}>
+                        <Button variant="contained" size="small" color="success" startIcon={processingAction === 'issue' ? <CircularProgress size={18} color="inherit" /> : <AssignmentTurnedInIcon />} onClick={() => handleUpdateStatus(row.request_id, 'issue')} disabled={!!processingAction} className={processingAction === 'issue' ? 'btn-loading' : ''} sx={{ borderRadius: '8px', fontWeight: 'bold' }}>
                             Final Issue
                         </Button>
                     )}
@@ -295,8 +336,90 @@ export default function RequestsQueue() {
         )}
       </TableContainer>
 
+      {/* Mobile Card List View */}
+      <Box sx={{ display: { xs: 'block', md: 'none' }, mt: 2 }}>
+        {filteredRequests.length === 0 ? (
+          <Paper elevation={0} sx={{ p: 4, textAlign: 'center', border: '1px dashed #cbd5e1', bgcolor: 'transparent' }}>
+            <Typography color="text.secondary">No requests matching your criteria were found.</Typography>
+          </Paper>
+        ) : (
+          <Stack spacing={2}>
+            {filteredRequests.map((row) => (
+              <Card key={row.request_id} variant="outlined" sx={{ borderRadius: 3, p: 2, border: '1px solid #e2e8f0' }}>
+                <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 1.5 }}>
+                  <Stack direction="row" spacing={1} alignItems="center">
+                    <Typography variant="subtitle2" fontWeight="bold" color="primary.main">
+                      {row.reference_no}
+                    </Typography>
+                    {row.reference_no.startsWith('WLK-') && (
+                      <Chip label="WALK-IN" size="small" sx={{ bgcolor: '#e0f7fa', color: '#006064', fontWeight: 'bold', fontSize: '0.6rem', height: 16, borderRadius: '4px' }} />
+                    )}
+                  </Stack>
+                  {getStatusChip(row.request_status)}
+                </Box>
+                <Typography variant="body1" fontWeight="bold">
+                  {row.first_name} {row.last_name}
+                </Typography>
+                <Box sx={{ mt: 0.5, display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 0.5 }}>
+                  <DescriptionIcon sx={{ fontSize: 16, color: 'text.secondary' }} />
+                  <Typography variant="body2" color="text.secondary" display="inline">
+                    {row.type_name}
+                  </Typography>
+                  {row.purpose && row.purpose.includes('[FIRST-TIME JOBSEEKER]') && (
+                    <Chip label="JOBSEEKER (RA 11261)" size="small" sx={{ bgcolor: '#e0f2fe', color: '#0369a1', fontWeight: 'bold', fontSize: '0.6rem', height: 16, borderRadius: '4px', ml: 0.5 }} />
+                  )}
+                </Box>
+                <Typography variant="body2" fontWeight="bold" sx={{ mt: 0.5 }}>
+                  Fee: ₱{row.base_fee}
+                </Typography>
+                <Divider sx={{ my: 1.5 }} />
+                <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1, justifyContent: 'flex-end' }}>
+                  
+                  {row.request_status === 'Pending' && isSecretaryOrAdmin && (
+                    <Button variant="contained" color="warning" size="small" onClick={() => handleOpenReview(row)} disabled={!!processingAction} sx={{ borderRadius: '8px', fontWeight: 'bold' }}>Review</Button>
+                  )}
+
+                  {row.request_status === 'For Payment' && isTreasurerOrAdmin && (
+                    <Button variant="contained" color="info" size="small" startIcon={<PaymentsOutlinedIcon />} onClick={() => { setSelectedReq(row); setPaymentModalOpen(true); }} disabled={!!processingAction} sx={{ borderRadius: '8px', fontWeight: 'bold' }}>
+                      Collect
+                    </Button>
+                  )}
+
+                  {row.request_status === 'Processing' && isSecretaryOrAdmin && (
+                    <>
+                      <Button variant="contained" size="small" sx={{ bgcolor: '#6366f1', '&:hover': { bgcolor: '#4f46e5' }, borderRadius: '8px', fontWeight: 'bold' }} startIcon={processingAction === 'print' ? <CircularProgress size={16} color="inherit" /> : <PrintIcon />} onClick={() => handlePrintPDF(row.request_id, row.reference_no)} disabled={!!processingAction} className={processingAction === 'print' ? 'btn-loading' : ''}>
+                        Print
+                      </Button>
+                      <Button variant="contained" size="small" color="primary" startIcon={processingAction === 'ready' ? <CircularProgress size={16} color="inherit" /> : <TaskAltIcon />} onClick={() => handleUpdateStatus(row.request_id, 'ready')} disabled={!!processingAction} className={processingAction === 'ready' ? 'btn-loading' : ''} sx={{ borderRadius: '8px', fontWeight: 'bold' }}>
+                        Mark Ready
+                      </Button>
+                    </>
+                  )}
+
+                  {row.request_status === 'Ready for Pickup' && isSecretaryOrAdmin && (
+                    <Button variant="contained" size="small" color="success" startIcon={processingAction === 'issue' ? <CircularProgress size={16} color="inherit" /> : <AssignmentTurnedInIcon />} onClick={() => handleUpdateStatus(row.request_id, 'issue')} disabled={!!processingAction} className={processingAction === 'issue' ? 'btn-loading' : ''} sx={{ borderRadius: '8px', fontWeight: 'bold' }}>
+                      Final Issue
+                    </Button>
+                  )}
+
+                  <Button
+                    variant="outlined"
+                    size="small"
+                    startIcon={<VisibilityIcon />}
+                    onClick={() => handleOpenReview(row)}
+                    sx={{ borderRadius: '8px', fontWeight: 'bold', textTransform: 'none' }}
+                  >
+                    View Details
+                  </Button>
+                </Box>
+              </Card>
+            ))}
+          </Stack>
+        )}
+      </Box>
+
       {/* --- REVIEW MODAL (Modern Layout) --- */}
-      <Dialog open={reviewModalOpen} onClose={handleCloseAll} maxWidth="lg" fullWidth PaperProps={{ sx: { borderRadius: 4 } }}>
+      <Dialog open={reviewModalOpen} onClose={handleCloseAll} maxWidth="lg" fullWidth disableRestoreFocus PaperProps={{ sx: { borderRadius: 4 } }}>
         {selectedReq && (
           <>
             <DialogTitle sx={{ bgcolor: theme.palette.primary.main, color: 'white', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -345,12 +468,22 @@ export default function RequestsQueue() {
                     </Grid>
                 </Grid>
             </DialogContent>
-            <DialogActions sx={{ p: 3, bgcolor: '#f8fafc' }}>
+            <Box sx={{p:2,borderTop:'1px solid #e2e8f0'}}>
+              <Typography variant="h6" fontWeight={700}>Status history</Typography>
+              {historyError?<Typography color="error">{historyError}</Typography>:!history?<Typography role="status">Loading history…</Typography>:<Stack spacing={1}>
+                <Typography variant="body2">Filed: {formatPhilippineTime(history.request.date_requested)}</Typography>
+                {history.events.filter(e=>['STATUS_CHANGE','DOCUMENT_REVOKED','DOCUMENT_PRINTED'].includes(e.action_type)).map(e=><Paper variant="outlined" key={e.log_id} sx={{p:1.5}}><Typography fontWeight={700}>{e.old_value?.status?`${e.old_value.status} → `:''}{e.new_value?.status||e.action_type.replaceAll('_',' ')}</Typography><Typography variant="body2">{formatPhilippineTime(e.timestamp)} · {e.official_name||e.user_type} (ID {e.user_id})</Typography>{(e.new_value?.reason||e.new_value?.rejection_reason)&&<Typography variant="body2">Reason: {e.new_value.reason||e.new_value.rejection_reason}</Typography>}</Paper>)}
+                {history.request.rejection_reason&&<Typography color="error">Reason: {history.request.rejection_reason}</Typography>}
+              </Stack>}
+            </Box>
+            <DialogActions sx={{ p: 3, bgcolor: '#f8fafc',flexWrap:'wrap',gap:1 }}>
                 <Button onClick={handleCloseAll} color="inherit" sx={{ fontWeight: 'bold' }}>Close Window</Button>
+                {['Issued','Ready for Pickup'].includes(selectedReq.request_status)&&isSecretaryOrAdmin&&<Button onClick={()=>handlePrintPDF(selectedReq.request_id,selectedReq.reference_no)}>Reprint original</Button>}
+                {userRole==='Super Admin'&&selectedReq.request_status==='Issued'&&<Button color="error" onClick={async()=>{const reason=window.prompt('Enter the reason for revoking this document:');if(!reason?.trim())return;try{await api.put(`/admin/requests/${selectedReq.request_id}/revoke`,{reason});showSnackbar('Document revoked.','success');handleCloseAll();fetchRequests();}catch(e){showSnackbar(e.response?.data?.error||'Unable to revoke document.','error');}}}>Revoke</Button>}
                 {selectedReq.request_status === 'Pending' && isSecretaryOrAdmin && (
                     <>
-                        <Button color="error" startIcon={<HighlightOffIcon />} onClick={() => setRejectDialogOpen(true)} sx={{ fontWeight: 'bold' }}>Reject</Button>
-                        <Button variant="contained" color="success" onClick={() => handleVerify('Approve')} sx={{ fontWeight: 'bold', px: 4, borderRadius: 2 }}>Verify & Approve</Button>
+                        <Button color="error" startIcon={processingAction === 'verify' ? <CircularProgress size={18} color="inherit" /> : <HighlightOffIcon />} onClick={() => setRejectDialogOpen(true)} disabled={!!processingAction} className={processingAction === 'verify' ? 'btn-loading' : ''} sx={{ fontWeight: 'bold' }}>Reject</Button>
+                        <Button variant="contained" color="success" startIcon={processingAction === 'verify' ? <CircularProgress size={18} color="inherit" /> : null} onClick={() => handleVerify('Approve')} disabled={!!processingAction} className={processingAction === 'verify' ? 'btn-loading' : ''} sx={{ fontWeight: 'bold', px: 4, borderRadius: 2 }}>Verify & Approve</Button>
                     </>
                 )}
             </DialogActions>
@@ -359,60 +492,99 @@ export default function RequestsQueue() {
       </Dialog>
 
       {/* --- REJECTION DIALOG --- */}
-      <Dialog open={rejectDialogOpen} onClose={() => setRejectDialogOpen(false)} PaperProps={{ sx: { borderRadius: 4 } }}>
+      <Dialog open={rejectDialogOpen} onClose={() => setRejectDialogOpen(false)} disableRestoreFocus PaperProps={{ sx: { borderRadius: 4 } }}>
         <DialogTitle sx={{ fontWeight: 'bold' }}>Rejection Reason</DialogTitle>
         <DialogContent>
             <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>This will be sent to the resident's dashboard.</Typography>
             <TextField fullWidth multiline rows={3} value={rejectionReason} onChange={(e) => setRejectionReason(e.target.value)} placeholder="e.g. ID is expired or blurry, invalid purpose..." variant="filled" sx={{ borderRadius: 2 }} />
         </DialogContent>
         <DialogActions sx={{ p: 2 }}>
-            <Button onClick={() => setRejectDialogOpen(false)}>Cancel</Button>
-            <Button variant="contained" color="error" onClick={() => handleVerify('Reject')}>Confirm Rejection</Button>
+            <Button onClick={() => setRejectDialogOpen(false)} disabled={!!processingAction}>Cancel</Button>
+            <Button variant="contained" color="error" startIcon={processingAction === 'verify' ? <CircularProgress size={18} color="inherit" /> : null} onClick={() => handleVerify('Reject')} disabled={!!processingAction} className={processingAction === 'verify' ? 'btn-loading' : ''}>Confirm Rejection</Button>
         </DialogActions>
       </Dialog>
 
       {/* --- PAYMENT MODAL --- */}
-      <Dialog open={paymentModalOpen} onClose={handleCloseAll} maxWidth="xs" fullWidth PaperProps={{ sx: { borderRadius: 4 } }}>
+      <Dialog open={paymentModalOpen} onClose={handleCloseAll} maxWidth="xs" fullWidth disableRestoreFocus PaperProps={{ sx: { borderRadius: 4 } }}>
         {selectedReq && (
-            <>
-                <DialogTitle sx={{ bgcolor: theme.palette.success.main, color: 'white', textAlign: 'center', fontWeight: '900' }}>
-                    ENCODE COLLECTION
-                </DialogTitle>
+          <>
+            <DialogTitle sx={{ bgcolor: theme.palette.success.main, color: 'white', textAlign: 'center', fontWeight: '900' }}>
+              {selectedReq.purpose && selectedReq.purpose.includes('[FIRST-TIME JOBSEEKER]') ? 'EXEMPTION — RA 11261' : 'ENCODE COLLECTION'}
+            </DialogTitle>
+            {selectedReq.purpose && selectedReq.purpose.includes('[FIRST-TIME JOBSEEKER]') ? (
+              <>
                 <DialogContent dividers>
-                    <Box sx={{ textAlign: 'center', mb: 4, mt: 2 }}>
-                        <Typography variant="caption" color="text.secondary" fontWeight="bold">TOTAL AMOUNT DUE</Typography>
-                        <Typography variant="h2" fontWeight="900" color="#b91c1c">₱{selectedReq.base_fee}</Typography>
-                    </Box>
-                    <Stack spacing={3}>
-                        <TextField 
-                            label="OR Number" fullWidth required autoFocus
-                            value={paymentData.or_number} onChange={(e) => setPaymentData({...paymentData, or_number: e.target.value})} 
-                            InputProps={{ startAdornment: <InputAdornment position="start"><NumbersOutlinedIcon color="primary"/></InputAdornment> }} 
-                        />
-                        <TextField 
-                            label="Amount Received" type="number" fullWidth required 
-                            value={paymentData.amount_received} onChange={(e) => setPaymentData({...paymentData, amount_received: e.target.value})} 
-                            InputProps={{ startAdornment: <InputAdornment position="start">₱</InputAdornment> }} 
-                        />
-                        
-                        <Paper elevation={0} sx={{ p: 2.5, bgcolor: changeDue >= 0 ? '#f0fdf4' : '#fef2f2', textAlign: 'center', border: '1px solid', borderColor: changeDue >= 0 ? '#bcf0da' : '#fecaca', borderRadius: 3 }}>
-                            <Typography variant="caption" color="text.secondary" fontWeight="bold">CHANGE TO RESIDENT</Typography>
-                            <Typography variant="h4" fontWeight="900" color={changeDue >= 0 ? "success.main" : "error.main"}>₱{changeDue.toFixed(2)}</Typography>
-                        </Paper>
-                    </Stack>
+                  <Box sx={{ textAlign: 'center', mb: 2, mt: 2, p: 2.5, bgcolor: '#f0fdf4', borderRadius: 3, border: '1px solid #bbf7d0' }}>
+                    <CheckCircleIcon sx={{ fontSize: 40, color: '#16a34a', mb: 1 }} />
+                    <Typography variant="h6" fontWeight="bold" color="success.main">Fee Exempted — RA 11261</Typography>
+                    <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
+                      This First-Time Jobseeker is exempt from all fees. The resident presented their signed Oath/Agreement.
+                    </Typography>
+                    <Chip label="No payment required" color="success" size="small" sx={{ mt: 2, fontWeight: 'bold' }} />
+                  </Box>
+                  <TextField
+                    required label="OR Number" fullWidth
+                    value={paymentData.or_number} onChange={(e) => setPaymentData({...paymentData, or_number: e.target.value})}
+                    InputProps={{ startAdornment: <InputAdornment position="start"><NumbersOutlinedIcon color="primary"/></InputAdornment> }}
+                    placeholder="e.g. OR-87265"
+                  />
                 </DialogContent>
                 <DialogActions sx={{ p: 3 }}>
-                    <Button onClick={handleCloseAll} color="inherit">Cancel</Button>
-                    <Button 
-                        variant="contained" color="success" size="large" fullWidth
-                        onClick={handleProcessPayment} 
-                        disabled={changeDue < 0 || !paymentData.or_number || isProcessing}
-                        sx={{ fontWeight: 'bold', borderRadius: 3 }}
-                    >
-                        Confirm Payment & Process
-                    </Button>
+                  <Button onClick={handleCloseAll} color="inherit">Cancel</Button>
+                  <Button
+                    variant="contained"
+                    color="success"
+                    size="large"
+                    onClick={handleProcessExemption}
+                    disabled={!paymentData.or_number?.trim() || !!processingAction}
+                    startIcon={processingAction === 'exempt' ? <CircularProgress size={20} color="inherit" /> : null}
+                    sx={{ fontWeight: 'bold', borderRadius: 3, px: 4 }}
+                  >
+                    {processingAction === 'exempt' ? 'Exempting...' : 'Exempt (RA 11261)'}
+                  </Button>
                 </DialogActions>
-            </>
+              </>
+            ) : (
+              <>
+                <DialogContent dividers>
+                  <Box sx={{ textAlign: 'center', mb: 4, mt: 2 }}>
+                    <Typography variant="caption" color="text.secondary" fontWeight="bold">TOTAL AMOUNT DUE</Typography>
+                    <Typography variant="h2" fontWeight="900" color="#b91c1c">₱{selectedReq.base_fee}</Typography>
+                  </Box>
+                  <Stack spacing={3}>
+                    <TextField
+                      label="OR Number" fullWidth required autoFocus
+                      value={paymentData.or_number} onChange={(e) => setPaymentData({...paymentData, or_number: e.target.value})}
+                      InputProps={{ startAdornment: <InputAdornment position="start"><NumbersOutlinedIcon color="primary"/></InputAdornment> }}
+                    />
+                    <TextField
+                      label="Amount Received" type="number" fullWidth required
+                      value={paymentData.amount_received} onChange={(e) => setPaymentData({...paymentData, amount_received: e.target.value})}
+                      InputProps={{ startAdornment: <InputAdornment position="start">₱</InputAdornment> }}
+                    />
+
+                    <Paper elevation={0} sx={{ p: 2.5, bgcolor: changeDue >= 0 ? '#f0fdf4' : '#fef2f2', textAlign: 'center', border: '1px solid', borderColor: changeDue >= 0 ? '#bcf0da' : '#fecaca', borderRadius: 3 }}>
+                      <Typography variant="caption" color="text.secondary" fontWeight="bold">CHANGE TO RESIDENT</Typography>
+                      <Typography variant="h4" fontWeight="900" color={changeDue >= 0 ? "success.main" : "error.main"}>₱{changeDue.toFixed(2)}</Typography>
+                    </Paper>
+                  </Stack>
+                </DialogContent>
+                <DialogActions sx={{ p: 3 }}>
+                  <Button onClick={handleCloseAll} color="inherit">Cancel</Button>
+                  <Button
+                    variant="contained" color="success" size="large"
+                    onClick={handleProcessPayment}
+                    disabled={changeDue < 0 || !paymentData.or_number || !!processingAction}
+                    startIcon={processingAction === 'payment' ? <CircularProgress size={20} color="inherit" /> : null}
+                    className={processingAction === 'payment' ? 'btn-loading' : ''}
+                    sx={{ fontWeight: 'bold', borderRadius: 3 }}
+                  >
+                    {processingAction === 'payment' ? 'Processing...' : 'Confirm Payment & Process'}
+                  </Button>
+                </DialogActions>
+              </>
+            )}
+          </>
         )}
       </Dialog>
 

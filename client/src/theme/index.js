@@ -38,11 +38,23 @@ export const barangayTheme = createTheme({
     borderRadius: 8, // Softly rounded corners for all inputs and cards
   },
   components: {
+    MuiCssBaseline: {
+      styleOverrides: {
+        'body': { overflowWrap: 'break-word' },
+        ':focus-visible': { outline: '3px solid #0D47A1', outlineOffset: '3px' },
+        '@media (prefers-reduced-motion: reduce)': {
+          '*, *::before, *::after': { animationDuration: '0.01ms !important', transitionDuration: '0.01ms !important', scrollBehavior: 'auto !important' },
+        },
+      },
+    },
+    MuiIconButton: { styleOverrides: { root: { minWidth: 44, minHeight: 44, '&.Mui-focusVisible': { outline: '3px solid #0D47A1', outlineOffset: 2 } } } },
     // Component-specific overrides
     MuiButton: {
       styleOverrides: {
         root: {
           boxShadow: 'none', // Flat design by default
+          minHeight: 44,
+          '&.Mui-focusVisible': { outline: '3px solid #0D47A1', outlineOffset: 2 },
           '&:hover': {
             boxShadow: '0px 4px 8px rgba(0,0,0,0.1)', // Soft elevation on hover
           },

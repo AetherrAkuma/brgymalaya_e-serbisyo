@@ -1,26 +1,21 @@
 const mysql = require('mysql2/promise');
-require('dotenv').config();
+const { dbHost, dbPort } = require('./env');
 
 // Create the connection pool (DAL Layer Pattern)
 const pool = mysql.createPool({
-    host: process.env.DB_HOST || 'localhost',
-    user: process.env.DB_USER || 'root',
+    host: dbHost,
+    port: dbPort,
+    user: process.env.DB_USER,
     password: process.env.DB_PASSWORD || '',
     database: process.env.DB_NAME || 'eserbisyo_db',
     waitForConnections: true,
     connectionLimit: 10,
-    queueLimit: 0,
-    multipleStatements: true // Required to run the schema.sql file
+    queueLimit: 100,
+    connectTimeout: 5000,
+    timezone: '+08:00',
+    multipleStatements: false
 });
-
-// Test the connection
-pool.getConnection()
-    .then(connection => {
-        console.log('✅ Connected to MariaDB/MySQL securely.');
-        connection.release();
-    })
-    .catch(err => {
-        console.error('❌ Database connection failed:', err.message);
-    });
+// DATETIME values and NOW() use Philippine time, irrespective of host timezone.
+pool.pool.on('connection', connection => connection.query("SET SESSION time_zone = '+08:00'"));
 
 module.exports = pool;

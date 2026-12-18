@@ -1,9 +1,9 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect } from 'react';
 import {
   Box, Paper, Typography, Table, TableBody, TableCell, TableContainer,
   TableHead, TableRow, Chip, Button, Dialog, DialogTitle, DialogContent,
   DialogActions, TextField, Stack, IconButton, InputAdornment, Switch,
-  FormControlLabel, CircularProgress, Alert
+  FormControlLabel, CircularProgress, Alert, Card, Divider
 } from '@mui/material';
 
 // Icons
@@ -17,6 +17,7 @@ import DragIndicatorIcon from '@mui/icons-material/DragIndicator';
 import PrintIcon from '@mui/icons-material/Print';
 
 import api from '../../utils/axios';
+import { useSnackbar } from '../../context/SnackbarContext.jsx';
 
 const A4_WIDTH = 595;
 const A4_HEIGHT = 842;
@@ -30,6 +31,7 @@ const DEFAULT_LAYOUT = {
 };
 
 export default function ManageDocuments() {
+  const showSnackbar = useSnackbar();
   const [documents, setDocuments] = useState([]);
   const [loading, setLoading] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -52,6 +54,10 @@ export default function ManageDocuments() {
 
   useEffect(() => { fetchDocuments(); }, []);
 
+  // --- ROLE-BASED ACCESS CONTROL ---
+  const userRole = localStorage.getItem('role') || 'Official';
+  const isViewOnly = userRole === 'Admin';
+
   const fetchDocuments = async () => {
     try {
       const res = await api.get('/admin/document-types');
@@ -72,14 +78,15 @@ export default function ManageDocuments() {
   };
 
   const handleSaveDocument = async () => {
-    if (!formData.type_name) return alert("Document Name is required.");
+    if (!formData.type_name) return showSnackbar("Document Name is required.", "warning");
     setIsSubmitting(true);
     try {
       if (editingId) await api.put(`/admin/document-types/${editingId}`, formData);
       else await api.post('/admin/document-types', formData);
       setEditModalOpen(false);
       fetchDocuments();
-    } catch (err) { alert(err.response?.data?.error || "Failed to save."); }
+      showSnackbar(editingId ? "Document updated successfully." : "Document created successfully.", "success");
+    } catch (err) { showSnackbar(err.response?.data?.error || "Failed to save.", "error"); }
     finally { setIsSubmitting(false); }
   };
 
@@ -101,8 +108,9 @@ export default function ManageDocuments() {
       });
       setUploadMsg({ type: 'success', text: 'Template Uploaded!' });
       fetchDocuments();
+      showSnackbar("Background template uploaded successfully.", "success");
       setTimeout(() => setTemplateModalOpen(false), 1500);
-    } catch (err) { setUploadMsg({ type: 'error', text: 'Upload failed.' }); }
+    } catch { showSnackbar("Template upload failed.", "error"); setUploadMsg({ type: 'error', text: 'Upload failed.' }); }
     finally { setIsSubmitting(false); }
   };
 
@@ -117,7 +125,7 @@ export default function ManageDocuments() {
           delete config.body;
         }
       }
-    } catch (e) { }
+    } catch { /* Optional preview parsing failed. */ }
 
     setLayoutData({ ...DEFAULT_LAYOUT, ...config });
     setLayoutModalOpen(true);
@@ -127,7 +135,7 @@ export default function ManageDocuments() {
         // Fetch background for mapper
         const res = await api.get(`/admin/view-file/${doc.template_file}`, { responseType: 'blob' });
         setTemplatePreviewUrl(URL.createObjectURL(res.data));
-      } catch (err) { setTemplatePreviewUrl(null); }
+      } catch { setTemplatePreviewUrl(null); }
     }
   };
 
@@ -156,7 +164,8 @@ export default function ManageDocuments() {
       await api.put(`/admin/document-types/${selectedDoc.doc_type_id}/layout`, { layout_config: layoutData });
       handleCloseLayout();
       fetchDocuments();
-    } catch (err) { alert("Failed to save."); }
+      showSnackbar("Layout mapping saved successfully.", "success");
+    } catch { showSnackbar("Failed to save.", "error"); }
     finally { setIsSubmitting(false); }
   };
 
@@ -165,7 +174,7 @@ export default function ManageDocuments() {
       const res = await api.post(`/admin/document-types/${selectedDoc.doc_type_id}/test-pdf`, { layout_config: layoutData }, { responseType: 'blob' });
       const url = window.URL.createObjectURL(new Blob([res.data], { type: 'application/pdf' }));
       window.open(url, '_blank');
-    } catch (err) { alert("Failed to generate test PDF. Ensure the template is uploaded."); }
+    } catch { showSnackbar("Failed to generate test PDF. Ensure the template is uploaded.", "error"); }
   };
 
   const handleTestPrintRow = async (row) => {
@@ -173,12 +182,12 @@ export default function ManageDocuments() {
       // row.layout_config might be a string from db or parsed depending on interceptor, server handles both
       let config = row.layout_config;
       if (typeof config === 'string') {
-        try { config = JSON.parse(config); } catch (e) { config = {}; }
+        try { config = JSON.parse(config); } catch { config = {}; }
       }
       const res = await api.post(`/admin/document-types/${row.doc_type_id}/test-pdf`, { layout_config: config }, { responseType: 'blob' });
       const url = window.URL.createObjectURL(new Blob([res.data], { type: 'application/pdf' }));
       window.open(url, '_blank');
-    } catch (err) { alert("Failed to generate test PDF. Ensure the template is uploaded."); }
+    } catch { showSnackbar("Failed to generate test PDF. Ensure the template is uploaded.", "error"); }
   };
 
   if (loading) return <Box sx={{ mt: 10, textAlign: 'center' }}><CircularProgress /></Box>;
@@ -187,10 +196,12 @@ export default function ManageDocuments() {
     <Box sx={{ p: 3, maxWidth: 1200, mx: 'auto' }}>
       <Box sx={{ display: 'flex', justifyContent: 'space-between', mb: 4 }}>
         <Typography variant="h4" fontWeight="bold">Service Catalog</Typography>
-        <Button variant="contained" startIcon={<AddCircleOutlineIcon />} onClick={() => handleOpenEdit()}>Add Document</Button>
+        {!isViewOnly && (
+          <Button variant="contained" startIcon={<AddCircleOutlineIcon />} onClick={() => handleOpenEdit()}>Add Document</Button>
+        )}
       </Box>
 
-      <TableContainer component={Paper} elevation={2} sx={{ borderRadius: 3 }}>
+      <TableContainer component={Paper} elevation={2} sx={{ borderRadius: 3, overflowX: 'auto', display: { xs: 'none', md: 'block' } }}>
         <Table>
           <TableHead sx={{ bgcolor: '#0f172a' }}>
             <TableRow>
@@ -208,10 +219,14 @@ export default function ManageDocuments() {
                 <TableCell>{row.template_file ? <Chip label="Uploaded" color="success" size="small" /> : <Chip label="Missing" color="error" size="small" />}</TableCell>
                 <TableCell align="center">
                   <Stack direction="row" spacing={1} justifyContent="center">
-                    <IconButton color="primary" onClick={() => handleOpenEdit(row)}><EditIcon /></IconButton>
-                    <Button size="small" variant="outlined" onClick={() => handleOpenTemplate(row)}>Background</Button>
+                    {!isViewOnly && (
+                      <>
+                        <IconButton color="primary" onClick={() => handleOpenEdit(row)}><EditIcon /></IconButton>
+                        <Button size="small" variant="outlined" onClick={() => handleOpenTemplate(row)}>Background</Button>
+                        <Button size="small" variant="outlined" color="secondary" onClick={() => handleOpenLayout(row)}>Layout</Button>
+                      </>
+                    )}
                     <Button size="small" variant="outlined" color="primary" onClick={() => handleTestPrintRow(row)}>Test Print</Button>
-                    <Button size="small" variant="outlined" color="secondary" onClick={() => handleOpenLayout(row)}>Layout</Button>
                   </Stack>
                 </TableCell>
               </TableRow>
@@ -220,7 +235,64 @@ export default function ManageDocuments() {
         </Table>
       </TableContainer>
 
-      <Dialog open={layoutModalOpen} onClose={handleCloseLayout} maxWidth="lg" fullWidth>
+      {/* Mobile Card List View */}
+      <Box sx={{ display: { xs: 'block', md: 'none' }, mt: 2 }}>
+        {documents.length === 0 ? (
+          <Paper elevation={0} sx={{ p: 4, textAlign: 'center', border: '1px dashed #cbd5e1', bgcolor: 'transparent' }}>
+            <Typography color="text.secondary">No documents found.</Typography>
+          </Paper>
+        ) : (
+          <Stack spacing={2}>
+            {documents.map((row) => (
+              <Card key={row.doc_type_id} variant="outlined" sx={{ borderRadius: 3, p: 2, border: '1px solid #e2e8f0' }}>
+                <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 1.5 }}>
+                  <Typography variant="subtitle1" fontWeight="bold">
+                    {row.type_name}
+                  </Typography>
+                  {row.template_file ? (
+                    <Chip label="Uploaded" color="success" size="small" />
+                  ) : (
+                    <Chip label="Missing" color="error" size="small" />
+                  )}
+                </Box>
+                
+                <Typography variant="body2" sx={{ mb: 1 }}>
+                  Base Fee: ₱{row.base_fee}
+                </Typography>
+                
+                {row.description && (
+                  <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
+                    {row.description}
+                  </Typography>
+                )}
+                
+                <Divider sx={{ my: 1.5 }} />
+                
+                <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1, justifyContent: 'flex-end', alignItems: 'center' }}>
+                  {!isViewOnly && (
+                    <>
+                      <IconButton color="primary" onClick={() => handleOpenEdit(row)} size="small">
+                        <EditIcon fontSize="small" />
+                      </IconButton>
+                      <Button size="small" variant="outlined" onClick={() => handleOpenTemplate(row)} sx={{ fontSize: '0.7rem' }}>
+                        Background
+                      </Button>
+                      <Button size="small" variant="outlined" color="secondary" onClick={() => handleOpenLayout(row)} sx={{ fontSize: '0.7rem' }}>
+                        Layout
+                      </Button>
+                    </>
+                  )}
+                  <Button size="small" variant="outlined" color="primary" onClick={() => handleTestPrintRow(row)} sx={{ fontSize: '0.7rem' }}>
+                    Test Print
+                  </Button>
+                </Box>
+              </Card>
+            ))}
+          </Stack>
+        )}
+      </Box>
+
+      <Dialog open={layoutModalOpen} onClose={handleCloseLayout} maxWidth="lg" fullWidth disableRestoreFocus>
         <DialogTitle sx={{ bgcolor: '#0f172a', color: 'white', display: 'flex', justifyContent: 'space-between' }}>
           Visual Layout Mapper: {selectedDoc?.type_name}
           <Typography variant="caption">A4 (595x842 pt)</Typography>
@@ -295,7 +367,7 @@ export default function ManageDocuments() {
         </DialogActions>
       </Dialog>
 
-      <Dialog open={templateModalOpen} onClose={() => setTemplateModalOpen(false)} maxWidth="xs" fullWidth>
+      <Dialog open={templateModalOpen} onClose={() => setTemplateModalOpen(false)} maxWidth="xs" fullWidth disableRestoreFocus>
         <DialogTitle>Background Template</DialogTitle>
         <DialogContent dividers sx={{ textAlign: 'center' }}>
           {uploadMsg.text && <Alert severity={uploadMsg.type} sx={{ mb: 2 }}>{uploadMsg.text}</Alert>}
@@ -336,7 +408,7 @@ export default function ManageDocuments() {
       </Dialog>
 
       {/* Edit/Add Document Dialog */}
-      <Dialog open={editModalOpen} onClose={() => setEditModalOpen(false)} maxWidth="sm" fullWidth>
+      <Dialog open={editModalOpen} onClose={() => setEditModalOpen(false)} maxWidth="sm" fullWidth disableRestoreFocus>
         <DialogTitle>{editingId ? 'Edit Document Type' : 'Add Document Type'}</DialogTitle>
         <DialogContent dividers>
           <Stack spacing={2} sx={{ mt: 1 }}>
@@ -367,7 +439,7 @@ export default function ManageDocuments() {
         </DialogContent>
         <DialogActions>
           <Button onClick={() => setEditModalOpen(false)}>Cancel</Button>
-          <Button variant="contained" onClick={handleSaveDocument} disabled={!formData.type_name || isSubmitting}>
+          <Button variant="contained" onClick={handleSaveDocument} disabled={!formData.type_name || isSubmitting} startIcon={isSubmitting ? <CircularProgress size={20} color="inherit" /> : null} className={isSubmitting ? 'btn-loading' : ''}>
             {isSubmitting ? 'Saving...' : 'Save Document'}
           </Button>
         </DialogActions>

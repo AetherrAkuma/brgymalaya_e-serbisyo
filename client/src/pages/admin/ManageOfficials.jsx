@@ -2,7 +2,8 @@ import { useState, useEffect } from 'react';
 import { 
   Box, Paper, Typography, Table, TableBody, TableCell, TableContainer, 
   TableHead, TableRow, Chip, Button, Dialog, DialogTitle, DialogContent, 
-  DialogActions, TextField, MenuItem, Stack, IconButton, CircularProgress 
+  DialogActions, TextField, MenuItem, Stack, IconButton, CircularProgress,
+  Card, Divider
 } from '@mui/material';
 
 // Icons for the Administrative UI
@@ -16,12 +17,15 @@ import BadgeIcon from '@mui/icons-material/Badge';
 
 // Modular import from our new utility file
 import api from '../../utils/axios';
+import { useSnackbar } from '../../context/SnackbarContext.jsx';
 
 export default function ManageOfficials() {
+  const showSnackbar = useSnackbar();
   const [officials, setOfficials] = useState([]);
   const [loading, setLoading] = useState(true);
   const [modalOpen, setModalOpen] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [editingId,setEditingId]=useState(null);
   
   // State for the Registration Form - Maps to tbl_barangayofficials
   const [formData, setFormData] = useState({
@@ -55,16 +59,20 @@ export default function ManageOfficials() {
     setIsSubmitting(true);
     try {
       // Connects to POST /api/v1/admin/officials
-      await api.post('/admin/officials', formData);
+      if(editingId)await api.put(`/admin/officials/${editingId}`,formData);
+      else await api.post('/admin/officials', formData);
       setModalOpen(false);
       setFormData({ official_id: '', full_name: '', email_official: '', username: '', password: '', role: 'Secretary' });
       fetchOfficials();
+      showSnackbar(editingId?"Official details updated.":"Official account created successfully.", "success");
+      setEditingId(null);
     } catch (err) {
-      alert(err.response?.data?.error || "Failed to create account.");
+      showSnackbar(err.response?.data?.error || "Failed to create account.", "error");
     } finally {
       setIsSubmitting(false);
     }
   };
+  const openEdit=o=>{setEditingId(o.user_id);setFormData({official_id:o.official_id,full_name:o.full_name,email_official:o.email_official,username:o.username,password:'',role:o.role});setModalOpen(true);};
 
   const handleToggleStatus = async (id, currentStatus) => {
     const nextStatus = currentStatus === 'Active' ? 'Inactive' : 'Active';
@@ -72,8 +80,8 @@ export default function ManageOfficials() {
       // Connects to PUT /api/v1/admin/officials/:id/status
       await api.put(`/admin/officials/${id}/status`, { account_status: nextStatus });
       fetchOfficials();
-    } catch (err) {
-      alert("Failed to update status. Check permissions.");
+    } catch {
+      showSnackbar("Failed to update status. Check permissions.", "error");
     }
   };
 
@@ -85,7 +93,7 @@ export default function ManageOfficials() {
         await api.delete(`/admin/officials/${id}`);
         fetchOfficials();
       } catch (err) {
-        alert(err.response?.data?.error || "Deletion failed. Ensure you are not deleting your own logged-in account.");
+        showSnackbar(err.response?.data?.error || "Deletion failed. Ensure you are not deleting your own logged-in account.", "error");
       }
     }
   };
@@ -98,7 +106,7 @@ export default function ManageOfficials() {
   );
 
   return (
-    <Box sx={{ p: 3, maxWidth: 1400, mx: 'auto', animation: 'fadeIn 0.6s' }}>
+    <Box sx={{ p:{xs:0,sm:2},minWidth:0,maxWidth:1400, mx: 'auto', animation: 'fadeIn 0.6s' }}>
       
       {/* HEADER SECTION */}
       <Stack direction={{ xs: 'column', sm: 'row' }} justifyContent="space-between" alignItems={{ xs: 'flex-start', sm: 'center' }} spacing={2} sx={{ mb: 4 }}>
@@ -113,15 +121,15 @@ export default function ManageOfficials() {
         <Button 
           variant="contained" 
           startIcon={<PersonAddIcon />} 
-          onClick={() => setModalOpen(true)}
+          onClick={() => {setEditingId(null);setFormData({official_id:'',full_name:'',email_official:'',username:'',password:'',role:'Secretary'});setModalOpen(true);}}
           sx={{ borderRadius: '12px', fontWeight: 'bold', px: 3, py: 1.2, textTransform: 'none', boxShadow: '0 4px 12px rgba(59, 130, 246, 0.25)' }}
         >
           Authorize New Official
         </Button>
       </Stack>
 
-      {/* STAFF DIRECTORY TABLE */}
-      <TableContainer component={Paper} elevation={0} sx={{ borderRadius: 4, border: '1px solid #e2e8f0', overflow: 'hidden' }}>
+      {/* STAFF DIRECTORY TABLE (Desktop) */}
+      <TableContainer component={Paper} elevation={0} sx={{ borderRadius: 4, border: '1px solid #e2e8f0', overflowX: 'auto', display: { xs: 'none', md: 'block' } }}>
         <Table>
           <TableHead sx={{ bgcolor: '#f8fafc' }}>
             <TableRow>
@@ -142,7 +150,7 @@ export default function ManageOfficials() {
                   </Stack>
                 </TableCell>
                 <TableCell>
-                  <Typography variant="body2" fontWeight="bold">{o.full_name}</Typography>
+                  <Typography variant="body2" fontWeight="bold">{o.full_name}</Typography><Button size="small" onClick={()=>openEdit(o)}>Edit details</Button>
                   <Stack direction="row" spacing={0.5} alignItems="center" sx={{ opacity: 0.7 }}>
                     <EmailIcon sx={{ fontSize: 12 }} />
                     <Typography variant="caption">{o.email_official}</Typography>
@@ -199,9 +207,74 @@ export default function ManageOfficials() {
         </Table>
       </TableContainer>
 
+      {/* Mobile Card List View */}
+      <Box sx={{ display: { xs: 'block', md: 'none' } }}>
+        {officials.length === 0 ? (
+          <Paper elevation={0} sx={{ p: 4, textAlign: 'center', border: '1px dashed #cbd5e1', bgcolor: 'transparent' }}>
+            <Typography color="text.secondary">No staff accounts managed yet.</Typography>
+          </Paper>
+        ) : (
+          <Stack spacing={2}>
+            {officials.map((o) => (
+              <Card key={o.user_id} variant="outlined" sx={{ borderRadius: 3, p: 2, border: '1px solid #e2e8f0' }}>
+                <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', mb: 1.5 }}>
+                  <Box>
+                    <Typography variant="subtitle2" fontWeight="bold" color="primary.main" sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 0.5 }}>
+                      <BadgeIcon fontSize="inherit" /> {o.official_id}
+                    </Typography>
+                    <Typography variant="body1" fontWeight="bold">{o.full_name}</Typography><Button size="small" onClick={()=>openEdit(o)}>Edit details</Button>
+                    <Typography variant="caption" color="text.secondary" sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mt: 0.5 }}>
+                      <EmailIcon sx={{ fontSize: 12 }} /> {o.email_official}
+                    </Typography>
+                  </Box>
+                  <Stack direction="row" spacing={1} alignItems="center">
+                    <Chip 
+                      label={o.role} 
+                      size="small" 
+                      variant="outlined" 
+                      color={o.role === 'Captain' ? 'secondary' : 'primary'} 
+                      sx={{ fontWeight: 'bold', textTransform: 'uppercase', fontSize: '0.6rem' }} 
+                    />
+                    <Chip 
+                      label={o.account_status} 
+                      size="small" 
+                      color={o.account_status === 'Active' ? 'success' : 'default'} 
+                      sx={{ fontWeight: 'bold' }} 
+                    />
+                  </Stack>
+                </Box>
+                <Divider sx={{ my: 1.5 }} />
+                <Box sx={{ display: 'flex', justifyContent: 'flex-end', gap: 1.5 }}>
+                  <Button
+                    variant="outlined"
+                    size="small"
+                    color={o.account_status === 'Active' ? 'warning' : 'success'}
+                    onClick={() => handleToggleStatus(o.user_id, o.account_status)}
+                    startIcon={o.account_status === 'Active' ? <ToggleOffIcon /> : <ToggleOnIcon />}
+                    sx={{ borderRadius: 2, textTransform: 'none', fontWeight: 'bold' }}
+                  >
+                    {o.account_status === 'Active' ? 'Deactivate' : 'Activate'}
+                  </Button>
+                  <Button
+                    variant="outlined"
+                    size="small"
+                    color="error"
+                    onClick={() => handleDelete(o.user_id, o.full_name)}
+                    startIcon={<DeleteIcon />}
+                    sx={{ borderRadius: 2, textTransform: 'none', fontWeight: 'bold' }}
+                  >
+                    Delete
+                  </Button>
+                </Box>
+              </Card>
+            ))}
+          </Stack>
+        )}
+      </Box>
+
       {/* REGISTRATION MODAL */}
-      <Dialog open={modalOpen} onClose={() => setModalOpen(false)} fullWidth maxWidth="sm" PaperProps={{ sx: { borderRadius: 4 } }}>
-        <DialogTitle sx={{ fontWeight: 'bold', bgcolor: '#f8fafc', py: 2.5 }}>Register Authorized Official</DialogTitle>
+      <Dialog open={modalOpen} onClose={() => setModalOpen(false)} fullWidth maxWidth="sm" disableRestoreFocus PaperProps={{ sx: { borderRadius: 4 } }}>
+        <DialogTitle sx={{ fontWeight: 'bold', bgcolor: '#f8fafc', py: 2.5 }}>{editingId?'Edit Official':'Register Authorized Official'}</DialogTitle>
         <DialogContent dividers sx={{ p: 4 }}>
           <Stack spacing={3} sx={{ mt: 1 }}>
             <TextField 
@@ -231,14 +304,15 @@ export default function ManageOfficials() {
                 <MenuItem value="Secretary">Secretary</MenuItem>
                 <MenuItem value="Treasurer">Treasurer</MenuItem>
                 <MenuItem value="Captain">Barangay Captain</MenuItem>
+                <MenuItem value="Super Admin">Super Admin</MenuItem>
                 <MenuItem value="Admin">Admin / Clerk</MenuItem>
               </TextField>
             </Stack>
-            <TextField 
+            {!editingId&&<TextField
               label="Temporary Password" type="password" fullWidth required
               helperText="The official will be required to update this upon first login."
               value={formData.password} onChange={(e) => setFormData({...formData, password: e.target.value})} 
-            />
+            />}
           </Stack>
         </DialogContent>
         <DialogActions sx={{ p: 3, bgcolor: '#f8fafc' }}>
@@ -246,10 +320,12 @@ export default function ManageOfficials() {
           <Button 
             variant="contained" 
             onClick={handleCreate} 
-            disabled={isSubmitting || !formData.official_id || !formData.username || !formData.password}
+            disabled={isSubmitting || !formData.official_id || !formData.username || (!editingId&&!formData.password)}
+            startIcon={isSubmitting ? <CircularProgress size={20} color="inherit" /> : null}
+            className={isSubmitting ? 'btn-loading' : ''}
             sx={{ fontWeight: 'bold', px: 4, borderRadius: '8px' }}
           >
-            {isSubmitting ? 'Provisioning Access...' : 'Register Official Account'}
+            {isSubmitting ? 'Saving...' : editingId?'Save Changes':'Register Official Account'}
           </Button>
         </DialogActions>
       </Dialog>

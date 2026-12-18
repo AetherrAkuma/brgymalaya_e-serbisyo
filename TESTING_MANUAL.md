@@ -1,21 +1,19 @@
 # E-Serbisyo Verification Test Guide
 
-Use this guide to test the newly integrated Email SMTP, QR Document Scanner, and Cloudflare Tunnel features yourself.
+Use this guide to test the newly integrated Brevo transactional email, QR Document Scanner, and Cloudflare Tunnel features yourself.
 
 ---
 
-## 🧪 Test 1: Email SMTP Verification
-This script tests your backend SMTP settings (Gmail App Passwords, Mailtrap, Resend, etc.) directly from your terminal.
+## Test 1: Brevo Email Verification
 
-1. Open a terminal in the `server` folder.
-2. Run the test script followed by a recipient email address:
-   ```bash
-   node test-smtp.js your-personal-email@example.com
-   ```
-3. Check the command output:
-   * If `EMAIL_SERVICE_ENABLED=true` and settings are correct, it will print `SUCCESS!` and send an email to your address.
-   * If `EMAIL_SERVICE_ENABLED=false`, it will log a simulated email to the console without sending.
-   * If there are authentication/connection issues, it will capture and print the error from Nodemailer.
+Configure Brevo using [README_BREVO.md](README_BREVO.md), then run:
+
+```bat
+npm --prefix server run email:check
+npm --prefix server run email:test -- your-email@example.com --confirm
+```
+
+The check sends nothing. The second command sends one message to your requested address. Check provider logs and your inbox. The application outbox is separately tested with mocked API responses.
 
 ---
 
@@ -36,16 +34,11 @@ This script inserts a dummy authentic document in your database and generates a 
 
 ---
 
-## 🧪 Test 3: Local Tunnel Verification (Localtunnel)
-This verifies exposing your local server to a public HTTPS URL (needed for mobile/webcam QR scanning).
+## 🧪 Test 3: Online Tunnel Verification
+This test verifies that the system can be exposed over the internet via Cloudflare Tunnel (needed for remote QR verification).
 
-1. In the `server` folder, run the tunnel helper script:
-   ```bash
-   npm run tunnel
-   ```
-2. Copy the generated public URL (e.g. `https://some-name.localtunnel.me`).
-3. Set your client's environment base URL to this public link by editing [client/.env](file:///c:/Users/reyma/Desktop/Development/Barangay%20System/client/.env):
-   ```env
-   VITE_API_BASE_URL=https://<your-copied-url>/api/v1
-   ```
-4. Now, any network requests made by the frontend will point securely to the public tunnel endpoint!
+1. Configure the existing named Cloudflare Tunnel route: eserbisyo.ragetech.dev -> http://127.0.0.1:3000.
+2. Run start.bat and wait for both application readiness checks.
+3. Open https://eserbisyo.ragetech.dev on an internet-connected device.
+4. Check https://eserbisyo.ragetech.dev/api/v1/health.
+5. Confirm the same hostname remains after restarting the application.

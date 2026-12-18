@@ -2,7 +2,8 @@ import { useState, useEffect } from 'react';
 import { 
   Box, Paper, Typography, Table, TableBody, TableCell, TableContainer, 
   TableHead, TableRow, Chip, Button, CircularProgress, Dialog, DialogTitle, 
-  DialogContent, DialogActions, Grid, Divider, Stack, TextField, InputAdornment
+  DialogContent, DialogActions, Grid, Divider, Stack, TextField, InputAdornment,
+  Card
 } from '@mui/material';
 
 // Icons
@@ -17,11 +18,13 @@ import AssignmentTurnedInIcon from '@mui/icons-material/AssignmentTurnedIn';
 import TaskAltIcon from '@mui/icons-material/TaskAlt';
 
 import api from '../../utils/axios';
+import { useSnackbar } from '../../context/SnackbarContext.jsx';
 
-export default function RequestsQueue() {
+export default function PaymentsQueue() {
+  const showSnackbar = useSnackbar();
   const [requests, setRequests] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [isProcessing, setIsProcessing] = useState(false);
+  const [processingAction, setProcessingAction] = useState(null);
   
   // Modal States
   const [selectedReq, setSelectedReq] = useState(null);
@@ -84,36 +87,38 @@ export default function RequestsQueue() {
       const response = await api.get(`/admin/view-file/${filename}`, { responseType: 'blob' });
       setPreviewUrl(URL.createObjectURL(response.data));
       setPreviewType(filename.toLowerCase().includes('.pdf') ? 'pdf' : 'image');
-    } catch (err) { alert("Could not decrypt file for viewing."); }
+    } catch { showSnackbar("Could not decrypt file for viewing.", "error"); }
   };
 
   // --- ACTION HANDLERS ---
   const handleVerifyRequest = async () => {
-    setIsProcessing(true);
+    setProcessingAction('verify');
     try {
       await api.put(`/requests/${selectedReq.request_id}/verify`, { action: 'Approve' });
       handleCloseAll();
       fetchRequests();
-    } catch (err) { alert("Verification failed."); } 
-    finally { setIsProcessing(false); }
+      showSnackbar("Request approved successfully.", "success");
+    } catch (err) { showSnackbar(err.response?.data?.message || "Verification failed.", "error"); } 
+    finally { setProcessingAction(null); }
   };
 
   const handleRejectRequest = async () => {
-    if (!rejectionReason.trim()) return alert("Provide a rejection reason.");
-    setIsProcessing(true);
+    if (!rejectionReason.trim()) return showSnackbar("Provide a rejection reason.", "warning");
+    setProcessingAction('reject');
     try {
       await api.put(`/requests/${selectedReq.request_id}/verify`, { action: 'Reject', rejection_reason: rejectionReason });
       handleCloseAll();
       fetchRequests();
-    } catch (err) { alert("Rejection failed."); } 
-    finally { setIsProcessing(false); }
+      showSnackbar("Request rejected.", "success");
+    } catch (err) { showSnackbar(err.response?.data?.message || "Rejection failed.", "error"); } 
+    finally { setProcessingAction(null); }
   };
 
   const handleProcessPayment = async () => {
-    if (!paymentData.or_number || !paymentData.amount_received) return alert("Required fields missing.");
-    if (Number(paymentData.amount_received) < Number(selectedReq.base_fee)) return alert("Amount received is less than the fee.");
+    if (!paymentData.or_number || !paymentData.amount_received) return showSnackbar("Required fields missing.", "warning");
+    if (Number(paymentData.amount_received) < Number(selectedReq.base_fee)) return showSnackbar("Amount received is less than the fee.", "warning");
     
-    setIsProcessing(true);
+    setProcessingAction('payment');
     try {
       await api.put(`/payments/${selectedReq.request_id}`, {
         or_number: paymentData.or_number,
@@ -121,13 +126,33 @@ export default function RequestsQueue() {
       });
       handleCloseAll();
       fetchRequests();
-    } catch (err) { alert(err.response?.data?.message || "Payment failed."); } 
-    finally { setIsProcessing(false); }
+      showSnackbar("Payment recorded successfully.", "success");
+    } catch (err) { showSnackbar(err.response?.data?.message || "Payment failed.", "error"); } 
+    finally { setProcessingAction(null); }
+  };
+
+  const handleProcessExemption = async () => {
+    if (!selectedReq) return;
+    setProcessingAction('exempt');
+    try {
+      const payorName = `${selectedReq.first_name} ${selectedReq.last_name}`;
+      await api.post(`/payments/exempt/${selectedReq.request_id}`, {
+        payor_name: payorName,
+        or_number: paymentData.or_number || undefined
+      });
+      handleCloseAll();
+      fetchRequests();
+      showSnackbar("Document exempted from fee successfully under RA 11261.", "success");
+    } catch (err) {
+      showSnackbar(err.response?.data?.message || "Exemption failed.", "error");
+    } finally {
+      setProcessingAction(null);
+    }
   };
 
   // --- NEW SECRETARY FULFILLMENT HANDLERS ---
   const handleGeneratePDF = async (id, refNo) => {
-    setIsProcessing(true);
+    setProcessingAction('print');
     try {
       const res = await api.get(`/requests/${id}/generate-pdf`, { responseType: 'blob' });
       
@@ -139,32 +164,34 @@ export default function RequestsQueue() {
       document.body.appendChild(link);
       link.click();
       link.parentNode.removeChild(link);
-    } catch (err) { 
-      alert("Failed to generate PDF. Make sure the document template and Captain's signature are configured."); 
+    } catch {
+      showSnackbar("Failed to generate PDF. Make sure the document template and Captain's signature are configured.", "error"); 
     } finally { 
-      setIsProcessing(false); 
+      setProcessingAction(null); 
     }
   };
 
   const handleMarkReady = async (id) => {
-    setIsProcessing(true);
+    setProcessingAction('ready');
     try {
       await api.put(`/requests/${id}/ready`);
       handleCloseAll();
       fetchRequests();
-    } catch (err) { alert(err.response?.data?.error || "Failed to mark as ready."); } 
-    finally { setIsProcessing(false); }
+      showSnackbar("Document marked as ready.", "success");
+    } catch (err) { showSnackbar(err.response?.data?.error || "Failed to mark as ready.", "error"); } 
+    finally { setProcessingAction(null); }
   };
 
   const handleIssueDocument = async (id) => {
     if (!window.confirm("Confirm issuance: Has the resident physically received the document?")) return;
-    setIsProcessing(true);
+    setProcessingAction('issue');
     try {
       await api.put(`/requests/${id}/issue`);
       handleCloseAll();
       fetchRequests();
-    } catch (err) { alert(err.response?.data?.error || "Failed to issue document."); } 
-    finally { setIsProcessing(false); }
+      showSnackbar("Document issued to resident.", "success");
+    } catch (err) { showSnackbar(err.response?.data?.error || "Failed to issue document.", "error"); } 
+    finally { setProcessingAction(null); }
   };
 
   // Change Calculator
@@ -187,7 +214,8 @@ export default function RequestsQueue() {
         Verify documents, encode payments, and print certificates from a single unified dashboard.
       </Typography>
 
-      <TableContainer component={Paper} elevation={3} sx={{ borderRadius: 3 }}>
+      {/* Desktop view */}
+      <TableContainer component={Paper} elevation={3} sx={{ borderRadius: 3, display: { xs: 'none', md: 'block' } }}>
         <Table sx={{ minWidth: 900 }}>
           <TableHead sx={{ bgcolor: '#1e293b' }}>
             <TableRow>
@@ -202,9 +230,23 @@ export default function RequestsQueue() {
           <TableBody>
             {requests.map((row) => (
               <TableRow key={row.request_id} hover>
-                <TableCell fontWeight="bold" color="primary.main">{row.reference_no}</TableCell>
+                <TableCell sx={{ fontWeight: 'bold' }}>
+                  <Stack direction="row" spacing={1} alignItems="center">
+                    <span style={{ color: '#2563eb' }}>{row.reference_no}</span>
+                    {row.reference_no.startsWith('WLK-') && (
+                      <Chip label="WALK-IN" size="small" sx={{ bgcolor: '#e0f7fa', color: '#006064', fontWeight: 'bold', fontSize: '0.65rem', height: 18, borderRadius: '4px' }} />
+                    )}
+                  </Stack>
+                </TableCell>
                 <TableCell>{row.first_name} {row.last_name}</TableCell>
-                <TableCell>{row.type_name}</TableCell>
+                <TableCell>
+                  <Box>
+                    <Typography variant="body2">{row.type_name}</Typography>
+                    {row.purpose && row.purpose.includes('[FIRST-TIME JOBSEEKER]') && (
+                      <Chip label="JOBSEEKER (RA 11261)" size="small" sx={{ bgcolor: '#e0f2fe', color: '#0369a1', fontWeight: 'bold', fontSize: '0.65rem', height: 18, borderRadius: '4px', mt: 0.5 }} />
+                    )}
+                  </Box>
+                </TableCell>
                 <TableCell>₱{row.base_fee}</TableCell>
                 <TableCell><Chip label={row.request_status} color={getStatusColor(row.request_status)} size="small" sx={{ fontWeight: 'bold' }} /></TableCell>
                 <TableCell align="center">
@@ -212,30 +254,30 @@ export default function RequestsQueue() {
                   <Stack direction="row" spacing={1} justifyContent="center">
                     {/* ID Verification */}
                     {row.request_status === 'Pending' && (
-                      <Button variant="contained" color="warning" size="small" onClick={() => handleOpenReview(row)} sx={{ borderRadius: 2 }}>Review</Button>
+                      <Button variant="contained" color="warning" size="small" onClick={() => handleOpenReview(row)} disabled={!!processingAction} sx={{ borderRadius: 2 }}>Review</Button>
                     )}
                     
                     {/* Treasurer Encoding */}
                     {row.request_status === 'For Payment' && (
-                      <Button variant="contained" color="info" size="small" onClick={() => handleOpenPayment(row)} startIcon={<PaymentsOutlinedIcon />} sx={{ borderRadius: 2 }}>Payment</Button>
+                      <Button variant="contained" color="info" size="small" onClick={() => handleOpenPayment(row)} startIcon={<PaymentsOutlinedIcon />} disabled={!!processingAction} sx={{ borderRadius: 2 }}>Payment</Button>
                     )}
                     
                     {/* 🖨️ SECRETARY FULFILLMENT: Print & Mark Ready */}
                     {row.request_status === 'Processing' && isSecretaryOrAdmin && (
                       <>
-                        <Button variant="contained" sx={{ bgcolor: '#6366f1', '&:hover': { bgcolor: '#4f46e5' }, borderRadius: 2 }} size="small" onClick={() => handleGeneratePDF(row.request_id, row.reference_no)} startIcon={<PrintIcon />} disabled={isProcessing}>
-                          Print PDF
+                        <Button variant="contained" sx={{ bgcolor: '#6366f1', '&:hover': { bgcolor: '#4f46e5' }, borderRadius: 2 }} size="small" onClick={() => handleGeneratePDF(row.request_id, row.reference_no)} startIcon={processingAction === 'print' ? <CircularProgress size={18} color="inherit" /> : <PrintIcon />} disabled={!!processingAction} className={processingAction === 'print' ? 'btn-loading' : ''}>
+                          {processingAction === 'print' ? 'Printing...' : 'Print PDF'}
                         </Button>
-                        <Button variant="contained" color="primary" size="small" onClick={() => handleMarkReady(row.request_id)} startIcon={<TaskAltIcon />} disabled={isProcessing} sx={{ borderRadius: 2 }}>
-                          Mark Ready
+                        <Button variant="contained" color="primary" size="small" onClick={() => handleMarkReady(row.request_id)} startIcon={processingAction === 'ready' ? <CircularProgress size={18} color="inherit" /> : <TaskAltIcon />} disabled={!!processingAction} className={processingAction === 'ready' ? 'btn-loading' : ''} sx={{ borderRadius: 2 }}>
+                          {processingAction === 'ready' ? 'Updating...' : 'Mark Ready'}
                         </Button>
                       </>
                     )}
 
                     {/* 🖨️ SECRETARY FULFILLMENT: Final Issuance */}
                     {row.request_status === 'Ready for Pickup' && isSecretaryOrAdmin && (
-                      <Button variant="contained" color="success" size="small" onClick={() => handleIssueDocument(row.request_id)} startIcon={<AssignmentTurnedInIcon />} disabled={isProcessing} sx={{ borderRadius: 2 }}>
-                        Issue Document
+                      <Button variant="contained" color="success" size="small" onClick={() => handleIssueDocument(row.request_id)} startIcon={processingAction === 'issue' ? <CircularProgress size={18} color="inherit" /> : <AssignmentTurnedInIcon />} disabled={!!processingAction} className={processingAction === 'issue' ? 'btn-loading' : ''} sx={{ borderRadius: 2 }}>
+                        {processingAction === 'issue' ? 'Issuing...' : 'Issue Document'}
                       </Button>
                     )}
 
@@ -254,16 +296,104 @@ export default function RequestsQueue() {
         </Table>
       </TableContainer>
 
+      {/* Mobile Card List View */}
+      <Box sx={{ display: { xs: 'block', md: 'none' }, mt: 2 }}>
+        {requests.length === 0 ? (
+          <Paper elevation={0} sx={{ p: 4, textAlign: 'center', border: '1px dashed #cbd5e1', bgcolor: 'transparent' }}>
+            <Typography color="text.secondary">No requests found.</Typography>
+          </Paper>
+        ) : (
+          <Stack spacing={2}>
+            {requests.map((row) => (
+              <Card key={row.request_id} variant="outlined" sx={{ borderRadius: 3, p: 2, border: '1px solid #e2e8f0' }}>
+                <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 1.5 }}>
+                  <Stack direction="row" spacing={1} alignItems="center">
+                    <Typography variant="subtitle2" fontWeight="bold" color="primary.main">
+                      {row.reference_no}
+                    </Typography>
+                    {row.reference_no.startsWith('WLK-') && (
+                      <Chip label="WALK-IN" size="small" sx={{ bgcolor: '#e0f7fa', color: '#006064', fontWeight: 'bold', fontSize: '0.6rem', height: 16, borderRadius: '4px' }} />
+                    )}
+                  </Stack>
+                  <Chip label={row.request_status} color={getStatusColor(row.request_status)} size="small" sx={{ fontWeight: 'bold' }} />
+                </Box>
+                
+                <Typography variant="body1" fontWeight="bold">
+                  {row.first_name} {row.last_name}
+                </Typography>
+                
+                <Box sx={{ mt: 0.5 }}>
+                  <Typography variant="body2" color="text.secondary" display="inline">
+                    Document: {row.type_name}
+                  </Typography>
+                  {row.purpose && row.purpose.includes('[FIRST-TIME JOBSEEKER]') && (
+                    <Chip label="JOBSEEKER (RA 11261)" size="small" sx={{ bgcolor: '#e0f2fe', color: '#0369a1', fontWeight: 'bold', fontSize: '0.6rem', height: 16, borderRadius: '4px', ml: 1, verticalAlign: 'middle' }} />
+                  )}
+                </Box>
+                
+                <Typography variant="body2" fontWeight="bold" sx={{ mt: 0.5 }}>
+                  Fee: ₱{row.base_fee}
+                </Typography>
+                
+                <Divider sx={{ my: 1.5 }} />
+                
+                <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1, justifyContent: 'flex-end' }}>
+                  {/* ID Verification */}
+                  {row.request_status === 'Pending' && (
+                    <Button variant="contained" color="warning" size="small" onClick={() => handleOpenReview(row)} disabled={!!processingAction} sx={{ borderRadius: 2 }}>
+                      Review
+                    </Button>
+                  )}
+                  
+                  {/* Treasurer Encoding */}
+                  {row.request_status === 'For Payment' && (
+                    <Button variant="contained" color="info" size="small" onClick={() => handleOpenPayment(row)} startIcon={<PaymentsOutlinedIcon />} disabled={!!processingAction} sx={{ borderRadius: 2 }}>
+                      Payment
+                    </Button>
+                  )}
+                  
+                  {/* SECRETARY FULFILLMENT: Print & Mark Ready */}
+                  {row.request_status === 'Processing' && isSecretaryOrAdmin && (
+                    <>
+                      <Button variant="contained" sx={{ bgcolor: '#6366f1', '&:hover': { bgcolor: '#4f46e5' }, borderRadius: 2 }} size="small" onClick={() => handleGeneratePDF(row.request_id, row.reference_no)} startIcon={processingAction === 'print' ? <CircularProgress size={16} color="inherit" /> : <PrintIcon />} disabled={!!processingAction} className={processingAction === 'print' ? 'btn-loading' : ''}>
+                        Print PDF
+                      </Button>
+                      <Button variant="contained" color="primary" size="small" onClick={() => handleMarkReady(row.request_id)} startIcon={processingAction === 'ready' ? <CircularProgress size={16} color="inherit" /> : <TaskAltIcon />} disabled={!!processingAction} className={processingAction === 'ready' ? 'btn-loading' : ''} sx={{ borderRadius: 2 }}>
+                        Mark Ready
+                      </Button>
+                    </>
+                  )}
+
+                  {/* SECRETARY FULFILLMENT: Final Issuance */}
+                  {row.request_status === 'Ready for Pickup' && isSecretaryOrAdmin && (
+                    <Button variant="contained" color="success" size="small" onClick={() => handleIssueDocument(row.request_id)} startIcon={processingAction === 'issue' ? <CircularProgress size={16} color="inherit" /> : <AssignmentTurnedInIcon />} disabled={!!processingAction} className={processingAction === 'issue' ? 'btn-loading' : ''} sx={{ borderRadius: 2 }}>
+                      Issue Document
+                    </Button>
+                  )}
+
+                  {/* Universal View Button */}
+                  {['Processing', 'Ready for Pickup', 'Issued', 'Rejected'].includes(row.request_status) && (
+                    <Button variant="outlined" size="small" onClick={() => handleOpenReview(row)} startIcon={<VisibilityIcon />} sx={{ borderRadius: 2 }}>
+                      View Details
+                    </Button>
+                  )}
+                </Box>
+              </Card>
+            ))}
+          </Stack>
+        )}
+      </Box>
+
       {/* 1. THE VERIFICATION & REVIEW MODAL */}
-      <Dialog open={reviewModalOpen} onClose={handleCloseAll} maxWidth="lg" fullWidth>
+      <Dialog open={reviewModalOpen} onClose={handleCloseAll} maxWidth="lg" fullWidth disableRestoreFocus>
         {selectedReq && (
           <>
             <DialogTitle sx={{ bgcolor: 'primary.main', color: 'white' }}>
               <InfoOutlinedIcon sx={{ mr: 1, verticalAlign: 'middle' }}/> Reviewing: {selectedReq.reference_no}
             </DialogTitle>
             <DialogContent dividers sx={{ p: 0 }}>
-              <Grid container sx={{ height: '70vh' }}>
-                <Grid item xs={12} md={4} sx={{ p: 3, borderRight: '1px solid #ddd', overflowY: 'auto' }}>
+              <Grid container sx={{ height: { xs: 'auto', md: '70vh' } }}>
+                <Grid size={{xs:12,md:4}} sx={{ p: 3, borderRight: { xs: 'none', md: '1px solid #ddd' }, borderBottom: { xs: '1px solid #ddd', md: 'none' }, overflowY: { xs: 'visible', md: 'auto' } }}>
                   
                   <Typography variant="subtitle2" color="text.secondary">RESIDENT PROFILE</Typography>
                   <Typography variant="h6" fontWeight="bold">{selectedReq.first_name} {selectedReq.last_name}</Typography>
@@ -294,10 +424,10 @@ export default function RequestsQueue() {
                   </Stack>
                 </Grid>
 
-                <Grid item xs={12} md={8} sx={{ bgcolor: '#2c3e50', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                <Grid size={{xs:12,md:8}} sx={{ bgcolor: '#2c3e50', display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: { xs: '300px', md: 'auto' }, p: 2 }}>
                   {!previewUrl ? <Typography color="#95a5a6">Select a document to preview</Typography> : 
-                   previewType === 'image' ? <img src={previewUrl} style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }} /> : 
-                   <iframe src={previewUrl} width="100%" height="100%" style={{ border: 'none' }} />}
+                   previewType === 'image' ? <img src={previewUrl} style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }} alt="Preview" /> : 
+                   <iframe src={previewUrl} width="100%" height="100%" style={{ border: 'none' }} title="PDF Preview" />}
                 </Grid>
               </Grid>
             </DialogContent>
@@ -306,16 +436,16 @@ export default function RequestsQueue() {
               
               {selectedReq.request_status === 'Pending' && (
                 <>
-                  <Button variant="outlined" color="error" onClick={() => setRejectDialogOpen(true)} disabled={isProcessing}>Reject Request</Button>
-                  <Button variant="contained" color="success" onClick={handleVerifyRequest} disabled={isProcessing}>Verify & Approve</Button>
+                  <Button variant="outlined" color="error" onClick={() => setRejectDialogOpen(true)} disabled={!!processingAction}>Reject Request</Button>
+                  <Button variant="contained" color="success" onClick={handleVerifyRequest} disabled={!!processingAction} startIcon={processingAction === 'verify' ? <CircularProgress size={18} color="inherit" /> : null} className={processingAction === 'verify' ? 'btn-loading' : ''}>Verify & Approve</Button>
                 </>
               )}
 
               {/* Secretary Controls inside the modal for convenience */}
               {selectedReq.request_status === 'Processing' && isSecretaryOrAdmin && (
                 <>
-                  <Button variant="contained" sx={{ bgcolor: '#6366f1', '&:hover': { bgcolor: '#4f46e5' } }} onClick={() => handleGeneratePDF(selectedReq.request_id, selectedReq.reference_no)} startIcon={<PrintIcon />} disabled={isProcessing}>Print PDF</Button>
-                  <Button variant="contained" color="primary" onClick={() => handleMarkReady(selectedReq.request_id)} disabled={isProcessing}>Mark Ready for Pickup</Button>
+                  <Button variant="contained" sx={{ bgcolor: '#6366f1', '&:hover': { bgcolor: '#4f46e5' } }} onClick={() => handleGeneratePDF(selectedReq.request_id, selectedReq.reference_no)} startIcon={processingAction === 'print' ? <CircularProgress size={18} color="inherit" /> : <PrintIcon />} disabled={!!processingAction} className={processingAction === 'print' ? 'btn-loading' : ''}>Print PDF</Button>
+                  <Button variant="contained" color="primary" onClick={() => handleMarkReady(selectedReq.request_id)} disabled={!!processingAction} startIcon={processingAction === 'ready' ? <CircularProgress size={18} color="inherit" /> : null} className={processingAction === 'ready' ? 'btn-loading' : ''}>Mark Ready for Pickup</Button>
                 </>
               )}
             </DialogActions>
@@ -324,49 +454,81 @@ export default function RequestsQueue() {
       </Dialog>
 
       {/* 2. THE REJECTION SUB-MODAL */}
-      <Dialog open={rejectDialogOpen} onClose={() => setRejectDialogOpen(false)}>
+      <Dialog open={rejectDialogOpen} onClose={() => setRejectDialogOpen(false)} disableRestoreFocus>
         <DialogTitle sx={{ fontWeight: 'bold' }}>Reason for Rejection</DialogTitle>
         <DialogContent dividers>
           <TextField fullWidth multiline rows={3} placeholder="Please provide the exact reason for rejecting this document..." value={rejectionReason} onChange={(e) => setRejectionReason(e.target.value)} />
         </DialogContent>
         <DialogActions sx={{ p: 2 }}>
-          <Button onClick={() => setRejectDialogOpen(false)}>Cancel</Button>
-          <Button variant="contained" color="error" onClick={handleRejectRequest} disabled={isProcessing}>Confirm Rejection</Button>
+          <Button onClick={() => setRejectDialogOpen(false)} disabled={!!processingAction}>Cancel</Button>
+          <Button variant="contained" color="error" onClick={handleRejectRequest} disabled={!!processingAction} startIcon={processingAction === 'reject' ? <CircularProgress size={18} color="inherit" /> : null} className={processingAction === 'reject' ? 'btn-loading' : ''}>Confirm Rejection</Button>
         </DialogActions>
       </Dialog>
 
-      {/* 3. THE PAYMENT & CHANGE ENCODING MODAL (Code Unchanged) */}
-      <Dialog open={paymentModalOpen} onClose={handleCloseAll} maxWidth="xs" fullWidth>
+      {/* 3. THE PAYMENT & CHANGE ENCODING MODAL */}
+      <Dialog open={paymentModalOpen} onClose={handleCloseAll} maxWidth="xs" fullWidth disableRestoreFocus>
         {selectedReq && (
           <>
             <DialogTitle sx={{ bgcolor: 'success.main', color: 'white', fontWeight: 'bold' }}>
               <PaymentsOutlinedIcon sx={{ mr: 1, verticalAlign: 'middle' }}/> Process Payment
             </DialogTitle>
-            <DialogContent dividers>
-              <Box sx={{ textAlign: 'center', mb: 3 }}>
-                <Typography variant="caption" color="text.secondary" display="block">Total Amount Due</Typography>
-                <Typography variant="h3" fontWeight="bold" color="error.main">₱{amountDue.toFixed(2)}</Typography>
-              </Box>
+            {selectedReq.purpose && selectedReq.purpose.includes('[FIRST-TIME JOBSEEKER]') ? (
+              <>
+                <DialogContent dividers>
+                  <Box sx={{ textAlign: 'center', mb: 3, p: 2, bgcolor: '#f0fdf4', borderRadius: 2, border: '1px solid #bbf7d0' }}>
+                    <Typography variant="h6" fontWeight="bold" color="success.main">EXEMPTED — RA 11261</Typography>
+                    <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
+                      This document is exempt from fees under the First-Time Jobseeker Assistance Act (RA 11261). The resident presented their signed Oath/Agreement.
+                    </Typography>
+                    <Chip label="No payment required" color="success" size="small" sx={{ mt: 1.5, fontWeight: 'bold' }} />
+                  </Box>
 
-              <Typography variant="subtitle2" fontWeight="bold" gutterBottom>1. Official Receipt (OR) Number</Typography>
-              <TextField fullWidth variant="outlined" placeholder="e.g. OR-998273" sx={{ mb: 3 }} value={paymentData.or_number} onChange={(e) => setPaymentData({ ...paymentData, or_number: e.target.value })} InputProps={{ startAdornment: <InputAdornment position="start"><NumbersOutlinedIcon color="primary" /></InputAdornment> }} />
+                  <Typography variant="subtitle2" fontWeight="bold" gutterBottom>Official Receipt (OR) Number</Typography>
+                  <TextField required fullWidth variant="outlined" placeholder="e.g. OR-998273" sx={{ mb: 2 }} value={paymentData.or_number} onChange={(e) => setPaymentData({ ...paymentData, or_number: e.target.value })} InputProps={{ startAdornment: <InputAdornment position="start"><NumbersOutlinedIcon color="primary" /></InputAdornment> }} />
+                </DialogContent>
+                <DialogActions sx={{ p: 2, bgcolor: '#fafafa' }}>
+                  <Button onClick={handleCloseAll} color="inherit" sx={{ fontWeight: 'bold' }}>Cancel</Button>
+                  <Button
+                    variant="contained"
+                    color="success"
+                    onClick={handleProcessExemption}
+                    disabled={!paymentData.or_number?.trim() || !!processingAction}
+                    startIcon={processingAction === 'exempt' ? <CircularProgress size={18} color="inherit" /> : null}
+                    sx={{ fontWeight: 'bold', px: 4 }}
+                  >
+                    {processingAction === 'exempt' ? 'Exempting...' : 'Exempt (RA 11261)'}
+                  </Button>
+                </DialogActions>
+              </>
+            ) : (
+              <>
+                <DialogContent dividers>
+                  <Box sx={{ textAlign: 'center', mb: 3 }}>
+                    <Typography variant="caption" color="text.secondary" display="block">Total Amount Due</Typography>
+                    <Typography variant="h3" fontWeight="bold" color="error.main">₱{amountDue.toFixed(2)}</Typography>
+                  </Box>
 
-              <Typography variant="subtitle2" fontWeight="bold" gutterBottom>2. Cash Amount Received</Typography>
-              <TextField fullWidth type="number" variant="outlined" sx={{ mb: 3 }} value={paymentData.amount_received} onChange={(e) => setPaymentData({ ...paymentData, amount_received: e.target.value })} InputProps={{ startAdornment: <InputAdornment position="start">₱</InputAdornment> }} />
+                  <Typography variant="subtitle2" fontWeight="bold" gutterBottom>1. Official Receipt (OR) Number</Typography>
+                  <TextField fullWidth variant="outlined" placeholder="e.g. OR-998273" sx={{ mb: 3 }} value={paymentData.or_number} onChange={(e) => setPaymentData({ ...paymentData, or_number: e.target.value })} InputProps={{ startAdornment: <InputAdornment position="start"><NumbersOutlinedIcon color="primary" /></InputAdornment> }} />
 
-              <Paper elevation={0} sx={{ p: 2, bgcolor: changeDue > 0 ? '#e8f5e9' : '#f5f5f5', border: '1px solid', borderColor: changeDue > 0 ? 'success.main' : 'divider', borderRadius: 2 }}>
-                <Typography variant="subtitle2" color="text.secondary" display="flex" justifyContent="space-between" alignItems="center">
-                  Change to give Resident:
-                  <Typography component="span" variant="h6" fontWeight="bold" color={changeDue > 0 ? "success.main" : "text.primary"}>₱{changeDue.toFixed(2)}</Typography>
-                </Typography>
-              </Paper>
-            </DialogContent>
-            <DialogActions sx={{ p: 2, bgcolor: '#fafafa' }}>
-              <Button onClick={handleCloseAll} color="inherit" sx={{ fontWeight: 'bold' }}>Cancel</Button>
-              <Button variant="contained" color="success" onClick={handleProcessPayment} disabled={!isPaymentValid || isProcessing} sx={{ fontWeight: 'bold' }}>
-                {isProcessing ? 'Processing...' : 'Confirm Payment'}
-              </Button>
-            </DialogActions>
+                  <Typography variant="subtitle2" fontWeight="bold" gutterBottom>2. Cash Amount Received</Typography>
+                  <TextField fullWidth type="number" variant="outlined" sx={{ mb: 3 }} value={paymentData.amount_received} onChange={(e) => setPaymentData({ ...paymentData, amount_received: e.target.value })} InputProps={{ startAdornment: <InputAdornment position="start">₱</InputAdornment> }} />
+
+                  <Paper elevation={0} sx={{ p: 2, bgcolor: changeDue > 0 ? '#e8f5e9' : '#f5f5f5', border: '1px solid', borderColor: changeDue > 0 ? 'success.main' : 'divider', borderRadius: 2 }}>
+                    <Typography variant="subtitle2" color="text.secondary" display="flex" justifyContent="space-between" alignItems="center">
+                      Change to give Resident:
+                      <Typography component="span" variant="h6" fontWeight="bold" color={changeDue > 0 ? "success.main" : "text.primary"}>₱{changeDue.toFixed(2)}</Typography>
+                    </Typography>
+                  </Paper>
+                </DialogContent>
+                <DialogActions sx={{ p: 2, bgcolor: '#fafafa' }}>
+                  <Button onClick={handleCloseAll} color="inherit" sx={{ fontWeight: 'bold' }}>Cancel</Button>
+                  <Button variant="contained" color="success" onClick={handleProcessPayment} disabled={!isPaymentValid || !!processingAction} startIcon={processingAction === 'payment' ? <CircularProgress size={18} color="inherit" /> : null} className={processingAction === 'payment' ? 'btn-loading' : ''} sx={{ fontWeight: 'bold' }}>
+                    {processingAction === 'payment' ? 'Processing...' : 'Confirm Payment'}
+                  </Button>
+                </DialogActions>
+              </>
+            )}
           </>
         )}
       </Dialog>

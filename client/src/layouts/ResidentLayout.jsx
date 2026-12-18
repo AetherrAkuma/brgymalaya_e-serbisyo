@@ -12,6 +12,8 @@ import FolderIcon from '@mui/icons-material/Folder';
 import NotificationsIcon from '@mui/icons-material/Notifications';
 import PersonIcon from '@mui/icons-material/Person';
 import LogoutIcon from '@mui/icons-material/Logout';
+import QrCodeIcon from '@mui/icons-material/QrCode';
+import ForcePasswordChange from '../pages/resident/ForcePasswordChange';
 
 const drawerWidth = 260;
 
@@ -36,10 +38,11 @@ export default function ResidentLayout() {
     navigate('/login');
   };
 
-  // Define the navigation menu items
   const menuItems = [
     { text: 'Dashboard', icon: <DashboardIcon />, path: '/resident/dashboard' },
     { text: 'My Requests', icon: <FolderIcon />, path: '/resident/requests' },
+    { text: 'Notifications', icon: <NotificationsIcon />, path: '/resident/notifications' },
+    { text: 'Verify Document', icon: <QrCodeIcon />, path: '/resident/verify' },
     { text: 'My Profile', icon: <PersonIcon />, path: '/resident/profile' },
   ];
 
@@ -106,23 +109,27 @@ export default function ResidentLayout() {
 
   return (
     <Box sx={{ display: 'flex', minHeight: '100vh', bgcolor: 'background.default' }}>
+      <ForcePasswordChange />
       
       {/* TOP APP BAR (Only visible on Mobile to show the hamburger menu) */}
       <AppBar 
         position="fixed" 
+        elevation={0}
         sx={{ 
           width: { md: `calc(100% - ${drawerWidth}px)` }, 
           ml: { md: `${drawerWidth}px` },
           display: { xs: 'block', md: 'none' }, // Hide on desktop
-          bgcolor: 'white',
-          color: 'primary.main'
+          bgcolor: 'rgba(255, 255, 255, 0.8)',
+          backdropFilter: 'blur(12px)',
+          color: 'primary.main',
+          borderBottom: '1px solid rgba(226, 232, 240, 0.8)'
         }}
       >
-        <Toolbar>
-          <IconButton color="inherit" edge="start" onClick={handleDrawerToggle} sx={{ mr: 2 }}>
+        <Toolbar sx={{ minHeight: { xs: 52, sm: 64 } }}>
+          <IconButton color="inherit" edge="start" onClick={handleDrawerToggle} sx={{ mr: 1.5 }}>
             <MenuIcon />
           </IconButton>
-          <Typography variant="h6" noWrap component="div" fontWeight="bold">
+          <Typography variant="h6" noWrap component="div" fontWeight="bold" sx={{ fontSize: { xs: '1.1rem', sm: '1.25rem' } }}>
             Barangay Malaya
           </Typography>
         </Toolbar>

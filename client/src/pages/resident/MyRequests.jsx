@@ -1,10 +1,10 @@
 import { useState, useEffect, useMemo } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { 
   Box, Paper, Typography, Table, TableBody, TableCell, TableContainer, 
   TableHead, TableRow, Chip, CircularProgress, Alert, Tooltip, IconButton, 
   Button, TextField, InputAdornment, MenuItem, Select, FormControl, InputLabel, 
-  Stack, Grid // <--- Added Grid here!
+  Stack, Grid, Card, Divider
 } from '@mui/material';
 
 // Icons
@@ -14,12 +14,22 @@ import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
 import InboxOutlinedIcon from '@mui/icons-material/InboxOutlined';
 
 import api from '../../utils/axios';
+import { useFeatures } from '../../context/features';
+import { useSnackbar } from '../../context/SnackbarContext.jsx';
 
 export default function MyRequests() {
+  const showSnackbar = useSnackbar();
   const navigate = useNavigate();
+  const {isEnabled}=useFeatures();
+  const [searchParams] = useSearchParams();
   const [requests, setRequests] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const cancelRequest=async row=>{
+    if(!window.confirm(`Cancel request ${row.reference_no}?`))return;
+    try{await api.put(`/requests/${row.request_id}/cancel`);setRequests(prev=>prev.map(r=>r.request_id===row.request_id?{...r,request_status:'Cancelled'}:r));showSnackbar('Request cancelled.','success');}
+    catch(e){showSnackbar(e.response?.data?.error||'Could not cancel request. Refresh and try again.','error');}
+  };
 
   // Filter States
   const [searchTerm, setSearchTerm] = useState('');
@@ -30,7 +40,6 @@ export default function MyRequests() {
     const fetchMyRequests = async () => {
       try {
         const response = await api.get('/requests/resident/me');
-        // Ensure data is an array
         setRequests(Array.isArray(response.data.data) ? response.data.data : []);
       } catch (err) {
         setError('Failed to load your request history.');
@@ -40,6 +49,11 @@ export default function MyRequests() {
       }
     };
     fetchMyRequests();
+    if (searchParams.get('submitted') === 'true') {
+      setTimeout(() => showSnackbar("Your request has been submitted successfully. You can track its status below.", "success"), 100);
+      navigate('/resident/requests', { replace: true });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // 🛠️ FILTERING LOGIC
@@ -56,15 +70,18 @@ export default function MyRequests() {
 
   // Unique types for the dropdown
   const docTypes = ['All', ...new Set(requests.map(r => r.type_name))];
-  const statuses = ['All', 'Pending', 'Processing', 'Ready for Pickup', 'Issued', 'Rejected'];
+  const statuses = ['All', 'Pending', 'For Verification', 'For Payment', 'Processing', 'Ready for Pickup', 'Issued', 'Rejected', 'Cancelled'];
 
   const getStatusChip = (status, reason) => {
     const colors = { 
       'Pending': 'warning', 
+      'For Verification': 'info', 
+      'For Payment': 'secondary', 
       'Processing': 'primary', 
       'Ready for Pickup': 'success', 
       'Issued': 'default', 
-      'Rejected': 'error' 
+      'Rejected': 'error',
+      'Cancelled': 'default'
     };
     return (
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
@@ -99,6 +116,7 @@ export default function MyRequests() {
           variant="contained" 
           startIcon={<AddIcon />} 
           onClick={() => navigate('/resident/wizard')}
+                       style={{display:isEnabled('document_requests_enabled')?undefined:'none'}}
           sx={{ borderRadius: 3, px: 3, py: 1.2, fontWeight: 'bold', boxShadow: 3 }}
         >
           New Request
@@ -166,37 +184,76 @@ export default function MyRequests() {
           </Button>
         </Paper>
       ) : (
-        <TableContainer component={Paper} elevation={0} sx={{ borderRadius: 4, border: '1px solid', borderColor: 'divider', overflow: 'hidden' }}>
-          <Table>
-            <TableHead sx={{ bgcolor: '#f8f9fa' }}>
-              <TableRow>
-                <TableCell sx={{ fontWeight: 'bold' }}>Reference No.</TableCell>
-                <TableCell sx={{ fontWeight: 'bold' }}>Document Type</TableCell>
-                <TableCell sx={{ fontWeight: 'bold' }}>Date Filed</TableCell>
-                <TableCell sx={{ fontWeight: 'bold' }}>Status</TableCell>
-                <TableCell align="right" sx={{ fontWeight: 'bold' }}>Pickup Date</TableCell>
-              </TableRow>
-            </TableHead>
-            <TableBody>
-              {filteredRequests.map((row) => (
-                <TableRow key={row.request_id} hover>
-                  <TableCell sx={{ fontWeight: 'bold', color: 'primary.main' }}>{row.reference_no}</TableCell>
-                  <TableCell>{row.type_name}</TableCell>
-                  <TableCell>
-                    {new Date(row.date_requested).toLocaleDateString('en-PH', { month: 'short', day: 'numeric', year: 'numeric' })}
-                  </TableCell>
-                  <TableCell>{getStatusChip(row.request_status, row.rejection_reason)}</TableCell>
-                  <TableCell align="right">
-                    {row.pickup_date 
-                      ? <Typography fontWeight="500">{new Date(row.pickup_date).toLocaleDateString()}</Typography>
-                      : <Typography variant="caption" color="text.secondary">TBD</Typography>
-                    }
-                  </TableCell>
+        <>
+          {/* Desktop Table View */}
+          <TableContainer component={Paper} elevation={0} sx={{ borderRadius: 4, border: '1px solid', borderColor: 'divider', overflowX: 'auto', display: { xs: 'none', md: 'block' } }}>
+            <Table>
+              <TableHead sx={{ bgcolor: '#f8f9fa' }}>
+                <TableRow>
+                  <TableCell sx={{ fontWeight: 'bold' }}>Reference No.</TableCell>
+                  <TableCell sx={{ fontWeight: 'bold' }}>Document Type</TableCell>
+                  <TableCell sx={{ fontWeight: 'bold' }}>Date Filed</TableCell>
+                  <TableCell sx={{ fontWeight: 'bold' }}>Status</TableCell>
+                  <TableCell align="right" sx={{ fontWeight: 'bold' }}>Pickup Date</TableCell>
                 </TableRow>
+              </TableHead>
+              <TableBody>
+                {filteredRequests.map((row) => (
+                  <TableRow key={row.request_id} hover>
+                    <TableCell sx={{ fontWeight: 'bold', color: 'primary.main' }}>{row.reference_no}</TableCell>
+                    <TableCell>{row.type_name}</TableCell>
+                    <TableCell>
+                      {new Date(row.date_requested).toLocaleDateString('en-PH', { timeZone:'Asia/Manila', month: 'short', day: 'numeric', year: 'numeric' })}
+                    </TableCell>
+                    <TableCell>{getStatusChip(row.request_status, row.rejection_reason)}{['Pending','For Verification','For Payment'].includes(row.request_status)&&<Button size="small" color="error" onClick={()=>cancelRequest(row)}>Cancel</Button>}</TableCell>
+                    <TableCell align="right">
+                      {row.pickup_date 
+                        ? <Typography fontWeight="500">{new Date(row.pickup_date).toLocaleDateString('en-PH', {timeZone:'Asia/Manila'})}</Typography>
+                        : <Typography variant="caption" color="text.secondary">TBD</Typography>
+                      }
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </TableContainer>
+
+          {/* Mobile Card List View */}
+          <Box sx={{ display: { xs: 'block', md: 'none' } }}>
+            <Stack spacing={2}>
+              {filteredRequests.map((row) => (
+                <Card key={row.request_id} variant="outlined" sx={{ borderRadius: 3, p: 2, border: '1px solid #e2e8f0' }}>
+                  <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 1.5 }}>
+                    <Typography variant="subtitle2" fontWeight="bold" color="primary.main">
+                      {row.reference_no}
+                    </Typography>
+                    {getStatusChip(row.request_status, row.rejection_reason)}{['Pending','For Verification','For Payment'].includes(row.request_status)&&<Button size="small" color="error" onClick={()=>cancelRequest(row)}>Cancel</Button>}
+                  </Box>
+                  <Typography variant="body1" fontWeight="bold" sx={{ mb: 1 }}>
+                    {row.type_name}
+                  </Typography>
+                  <Divider sx={{ my: 1 }} />
+                  <Box sx={{ display: 'flex', justifyContent: 'space-between', color: 'text.secondary', fontSize: '0.85rem' }}>
+                    <Box>
+                      <Typography variant="caption" display="block">Filed Date</Typography>
+                      <Typography variant="body2" fontWeight="500">
+                        {new Date(row.date_requested).toLocaleDateString('en-PH', { timeZone:'Asia/Manila', month: 'short', day: 'numeric', year: 'numeric' })}
+                      </Typography>
+                    </Box>
+                    <Box sx={{ textAlign: 'right' }}>
+                      <Typography variant="caption" display="block">Pickup Date</Typography>
+                      <Typography variant="body2" fontWeight="500">
+                        {row.pickup_date 
+                          ? new Date(row.pickup_date).toLocaleDateString('en-PH', {timeZone:'Asia/Manila'})
+                          : 'TBD'}
+                      </Typography>
+                    </Box>
+                  </Box>
+                </Card>
               ))}
-            </TableBody>
-          </Table>
-        </TableContainer>
+            </Stack>
+          </Box>
+        </>
       )}
     </Box>
   );
