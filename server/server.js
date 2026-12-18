@@ -19,8 +19,9 @@ const { upload, uploadAnnouncement, validateFiles, verifyFileType } = require('.
 const { generateBarangayPDF } = require('./utils/pdfGenerator');
 // Phase 8 Audit Logger
 const { logAction, logLogin, logStatusChange, logDocumentPrint, logPayment } = require('./utils/auditLogger');
-const { sendEmail,processOutbox,emailReady } = require('./utils/emailSender');
-const { validEmail,emailConfiguration } = require('./utils/brevo');
+const { sendEmail, processOutbox, emailReady } = require('./utils/emailSender');
+const { validEmail, emailConfiguration } = require('./utils/brevo');
+const { validateEmailFormat, isDisposableEmail, checkDomainMx } = require('./utils/emailValidator');
 const {
     generalLimiter,
     publicReadLimiter,
@@ -71,6 +72,50 @@ app.use((req,res,next) => {
     next();
 });
 app.use(express.json({limit:'1mb'}));
+
+function getPublicFrontendBaseUrl(req) {
+    const configuredBase = [
+        process.env.FRONTEND_BASE_URL,
+        process.env.PUBLIC_FRONTEND_URL,
+        process.env.PUBLIC_URL,
+        process.env.VERIFICATION_BASE_URL
+    ].find(value => typeof value === 'string' && value.trim());
+
+    if (configuredBase) {
+        try {
+            const parsed = new URL(configuredBase.trim());
+            return `${parsed.protocol}//${parsed.host}`;
+        } catch {
+            return configuredBase.trim().replace(/\/+$/, '').replace(/\/(verify|reset-password)$/i, '');
+        }
+    }
+
+    // Check forwarded headers first (set by Cloudflare tunnel / proxies)
+    const fwdProto = req.headers['x-forwarded-proto'];
+    const fwdHost = req.headers['x-forwarded-host'];
+    const p = Array.isArray(fwdProto) ? fwdProto[0] : fwdProto;
+    const h = Array.isArray(fwdHost) ? fwdHost[0] : fwdHost;
+    if (p && h) {
+        return `${p}://${h}`.replace(/\/+$/, '');
+    }
+
+    // Fall back to Origin/Referer from the request
+    const originHeader = req.headers.origin || req.headers.referer || '';
+    if (originHeader) {
+        try {
+            return new URL(originHeader).origin;
+        } catch {
+            // fall through to request host detection
+        }
+    }
+
+    // Final fallback using Host header
+    const fallbackProto = fwdProto || req.headers['x-forwarded-proto'] || 'http';
+    const fallbackHost = fwdHost || req.headers['x-forwarded-host'] || req.headers.host || 'localhost:5173';
+    const proto = Array.isArray(fallbackProto) ? fallbackProto[0] : fallbackProto;
+    const host = Array.isArray(fallbackHost) ? fallbackHost[0] : fallbackHost;
+    return `${proto}://${host}`.replace(/\/+$/, '');
+}
 
 // Safety Net Middleware for JSON Parsing Errors
 app.use((err, req, res, next) => {
@@ -135,12 +180,144 @@ app.get('/api/v1/files/:filename', verifyJWT, roleGuard(['Admin', 'Captain', 'Se
 // PHASE 2: IDENTITY & ACCOUNT MANAGEMENT
 // ==========================================
 
-app.post('/api/v1/auth/resident/register', registerLimiter, featureEnabled('resident_registration_enabled'), upload.single('id_proof_image'), validateFiles, async (req,res)=>{
-    try{
-        if(!req.file?.buffer)return res.status(400).json({error:'Official ID proof is required.'});
-        const result=await createResident(req.body,{file:req.file,ip:req.ip});
-        res.status(201).json({status:'success',message:'Resident registered. Await barangay verification.',...result});
-    }catch(e){res.status(e instanceof ResidentError?e.status:500).json({error:e instanceof ResidentError?e.message:'Unable to register. Verify your details and retry.'});}
+app.post('/api/v1/auth/resident/register', registerLimiter, featureEnabled('resident_registration_enabled'), upload.single('id_proof_image'), validateFiles, async (req, res) => {
+    try {
+        if (!req.file?.buffer) return res.status(400).json({ error: 'Official ID proof is required.' });
+
+        const normalizedEmail = String(req.body?.email_address || '').trim().toLowerCase();
+        if (!validateEmailFormat(normalizedEmail)) {
+            return res.status(400).json({ error: 'Please provide a valid email address.' });
+        }
+        const domain = normalizedEmail.split('@')[1];
+        if (isDisposableEmail(domain)) {
+            return res.status(400).json({ error: 'Temporary email addresses are not allowed. Please use a permanent email address.' });
+        }
+        try {
+            const hasMx = await checkDomainMx(domain);
+            if (!hasMx) {
+                return res.status(400).json({ error: 'The email domain does not appear to be valid.' });
+            }
+        } catch (mxError) {
+            console.warn('[EMAIL MX WARNING] Could not verify MX for domain:', domain, mxError.message);
+        }
+
+        const result = await createResident({ ...req.body, email_address: normalizedEmail }, { file: req.file, ip: req.ip });
+
+        try {
+            const rawToken = crypto.randomBytes(32).toString('hex');
+            const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+            const ip = req.ip || req.headers['x-forwarded-for'] || req.socket.remoteAddress;
+            const userAgent = req.headers['user-agent'] || 'Unknown';
+
+            await db.query(
+                'INSERT INTO tbl_EmailVerification (user_id, email, token_hash, ip_request, user_agent, expires_at) VALUES (?, ?, ?, ?, ?, DATE_ADD(NOW(), INTERVAL 1 HOUR))',
+                [result.resident_id, normalizedEmail, tokenHash, ip, userAgent]
+            );
+
+            if (emailReady()) {
+                const frontendBaseUrl = getPublicFrontendBaseUrl(req);
+                const verifyUrl = `${frontendBaseUrl}/verify-email?token=${rawToken}&email=${encodeURIComponent(normalizedEmail)}`;
+                const emailSubject = 'Verify Your E-Serbisyo Account';
+                const emailHtml = `
+                    <h3>Welcome to E-Serbisyo Barangay Malaya!</h3>
+                    <p>Thank you for registering, ${req.body.first_name || 'Resident'}. Please click the button below to verify your email address:</p>
+                    <p style="margin: 20px 0;">
+                        <a href="${verifyUrl}" style="background-color: #3b82f6; color: white; padding: 12px 24px; text-decoration: none; border-radius: 6px; font-weight: bold; display: inline-block;">Verify Email</a>
+                    </p>
+                    <p>This link is valid for 1 hour. If you did not register for E-Serbisyo, you can safely ignore this email.</p>
+                    <br/>
+                    <p>Best regards,<br/>E-Serbisyo Barangay Malaya Support</p>
+                `;
+                await sendEmail(normalizedEmail, emailSubject, emailHtml);
+            }
+        } catch (verifyErr) {
+            console.warn('[EMAIL VERIFICATION WARNING]:', verifyErr.message);
+        }
+
+        res.status(201).json({ status: 'success', message: 'Resident registered. Await barangay verification.', ...result });
+    } catch (e) {
+        res.status(e instanceof ResidentError ? e.status : 500).json({ error: e instanceof ResidentError ? e.message : 'Unable to register. Verify your details and retry.' });
+    }
+});
+
+// Endpoint: Verify Email
+app.post('/api/v1/auth/verify-email', async (req, res) => {
+    try {
+        const { token, email } = req.body;
+
+        if (!token || !email) {
+            return res.status(400).json({ error: 'Verification token and email are required.' });
+        }
+
+        const normalizedEmail = String(email || '').trim().toLowerCase();
+        const tokenStr = String(token).trim();
+        const tokenHash = crypto.createHash('sha256').update(tokenStr).digest('hex');
+
+        let [records] = await db.query(
+            'SELECT verification_id FROM tbl_EmailVerification WHERE token_hash = ? AND email = ? AND is_verified = FALSE AND expires_at > NOW()',
+            [tokenHash, normalizedEmail]
+        );
+
+        if (records && records.length > 0) {
+            await db.query(
+                'UPDATE tbl_EmailVerification SET is_verified = TRUE, verified_at = NOW() WHERE verification_id = ?',
+                [records[0].verification_id]
+            );
+            return res.status(200).json({
+                status: 'success',
+                message: 'Email verified successfully! Your account is pending approval from Barangay Officials.',
+                verified: true,
+                already_verified: false
+            });
+        }
+
+        let [alreadyVerified] = await db.query(
+            'SELECT 1 FROM tbl_EmailVerification WHERE token_hash = ? AND email = ? AND is_verified = TRUE',
+            [tokenHash, normalizedEmail]
+        );
+
+        if (alreadyVerified && alreadyVerified.length > 0) {
+            return res.status(200).json({
+                status: 'success',
+                message: 'Email was already verified. Your account is pending approval from Barangay Officials.',
+                verified: true,
+                already_verified: true
+            });
+        }
+
+        return res.status(400).json({ error: 'Invalid or expired verification link. Please try registering again.', verified: false });
+
+    } catch (error) {
+        console.error('[VERIFY EMAIL ERROR]:', error);
+        res.status(500).json({ error: 'Internal server error during email verification.' });
+    }
+});
+
+// Endpoint: Check Verification Status (no token required — safe to refresh)
+app.get('/api/v1/auth/verify-status', async (req, res) => {
+    try {
+        const email = req.query.email;
+        if (!email) {
+            return res.status(400).json({ error: 'Email is required.' });
+        }
+        const normalizedEmail = String(email || '').trim().toLowerCase();
+        const [records] = await db.query(
+            'SELECT is_verified, expires_at FROM tbl_EmailVerification WHERE email = ? ORDER BY created_at DESC LIMIT 1',
+            [normalizedEmail]
+        );
+        if (records && records.length > 0) {
+            return res.json({
+                status: 'success',
+                verified: records[0].is_verified === 1 || records[0].is_verified === true,
+                expires_at: records[0].expires_at,
+                email: normalizedEmail
+            });
+        }
+        return res.json({ status: 'success', verified: false, email: normalizedEmail });
+    } catch (error) {
+        console.error('[VERIFY STATUS ERROR]:', error);
+        res.status(500).json({ error: 'Internal server error.' });
+    }
 });
 // Endpoint: Unified Login (Handles both Officials and Residents)
 app.post('/api/v1/auth/login', authLimiter, async (req, res) => {
@@ -171,7 +348,7 @@ app.post('/api/v1/auth/login', authLimiter, async (req, res) => {
             await db.query('UPDATE tbl_BarangayOfficials SET last_login = NOW() WHERE user_id = ?', [official.user_id]);
 
             const token = generateToken({ id: official.user_id, role: official.role, passwordHash: hashedPassword });
-            await logLogin(official.user_id, 'Official', req.ip);
+            await logLogin(official.user_id, 'Official', req.ip, req.headers['user-agent'], 'success');
 
             // [Inference] The frontend uses 'mustChange' to trigger the security modal.
             return res.status(200).json({
@@ -205,7 +382,7 @@ app.post('/api/v1/auth/login', authLimiter, async (req, res) => {
                     try {
                         const [logs] = await db.query(
                             `SELECT new_value FROM tbl_AuditLogs
-                             WHERE table_affected = 'tbl_Residents' AND record_id = ? AND action_type = 'REJECT_REGISTRATION'
+                             WHERE table_affected = 'tbl_Residents' AND record_id = ? AND action_type = 'registration.reject'
                              ORDER BY timestamp DESC LIMIT 1`,
                             [resident.resident_id]
                         );
@@ -235,6 +412,8 @@ app.post('/api/v1/auth/login', authLimiter, async (req, res) => {
             const token = generateToken({ id: resident.resident_id, role: 'Resident', passwordHash: hashedPassword });
             await logLogin(resident.resident_id, 'Resident', req.ip);
 
+            await logLogin(resident.resident_id, 'Resident', req.ip, req.headers['user-agent'], 'success');
+
             return res.status(200).json({
                 status: 'success',
                 message: 'Resident login successful',
@@ -248,7 +427,13 @@ app.post('/api/v1/auth/login', authLimiter, async (req, res) => {
         // ---------------------------------------------------------
         // 3. NO MATCH FOUND IN EITHER TABLE
         // ---------------------------------------------------------
-        await logAction({user_id:0,user_type:'System',table_affected:'auth',action_type:'LOGIN_FAILED',ip_address:req.ip});
+        await logAction({
+            user_id: 0, user_type: 'System',
+            table_affected: 'auth', record_id: null,
+            action_type: 'user.login', outcome: 'failure',
+            old_value: null, new_value: { attempted_credential: email_or_username },
+            ip_address: req.ip, user_agent: req.headers['user-agent']
+        });
         return res.status(401).json({ status: 'error', message: 'Invalid credentials. Please check your username/email and password.' });
 
     } catch (error) {
@@ -260,24 +445,25 @@ app.post('/api/v1/auth/login', authLimiter, async (req, res) => {
 // Endpoint: Forgot Password
 app.post('/api/v1/auth/forgot-password', passwordResetLimiter, async (req, res) => {
     try {
-        const { email } = req.body;
-        if (!validEmail(email)) return res.status(400).json({ error: 'Enter a valid email address.' });
+        const rawEmail = req.body?.email;
+        const normalizedEmail = String(rawEmail || '').trim().toLowerCase();
+        if (!validEmail(normalizedEmail)) return res.status(400).json({ error: 'Enter a valid email address.' });
         // Same response for every account while delivery is disabled or unconfigured.
-        if(!emailReady())return res.status(503).json({error:'Password reset email is temporarily unavailable. Contact the barangay office for account assistance.'});
+        if (!emailReady()) return res.status(503).json({ error: 'Password reset email is temporarily unavailable. Contact the barangay office for account assistance.' });
 
         let userId = null;
         let firstName = '';
         let isResident = false;
 
-        // 1. Check if resident exists
-        const [residents] = await db.query('SELECT resident_id, first_name FROM tbl_Residents WHERE email_address = ? AND account_status = "Active"', [email]);
+        // 1. Check if resident exists (allow password resets for existing accounts even if pending)
+        const [residents] = await db.query('SELECT resident_id, first_name FROM tbl_Residents WHERE LOWER(TRIM(email_address)) = ?', [normalizedEmail]);
         if (residents.length > 0) {
             userId = residents[0].resident_id;
             firstName = residents[0].first_name;
             isResident = true;
         } else {
             // 2. Check if official exists
-            const [officials] = await db.query('SELECT user_id, full_name FROM tbl_BarangayOfficials WHERE email_official = ? AND account_status = "Active"', [email]);
+            const [officials] = await db.query('SELECT user_id, full_name FROM tbl_BarangayOfficials WHERE LOWER(TRIM(email_official)) = ?', [normalizedEmail]);
             if (officials.length > 0) {
                 userId = officials[0].user_id;
                 firstName = officials[0].full_name.split(' ')[0]; // Use first name
@@ -298,12 +484,12 @@ app.post('/api/v1/auth/forgot-password', passwordResetLimiter, async (req, res) 
         const userAgent = req.headers['user-agent'] || 'Unknown';
         await db.query(
             'INSERT INTO tbl_PasswordReset (user_id, token_hash, email, ip_request, user_agent, expires_at) VALUES (?, ?, ?, ?, ?, DATE_ADD(NOW(), INTERVAL 1 HOUR))',
-            [userId, tokenHash, email, ip, userAgent]
+            [userId, tokenHash, normalizedEmail, ip, userAgent]
         );
 
         // 5. Construct Reset URL using VERIFICATION_BASE_URL (removing /verify subpath if it exists)
         const baseUrl = (publicBase + '/verify').replace('/verify', '');
-        const resetUrl = `${baseUrl}/reset-password?token=${rawToken}&email=${encodeURIComponent(email)}`;
+        const resetUrl = `${baseUrl}/reset-password?token=${rawToken}&email=${encodeURIComponent(normalizedEmail)}`;
 
         // 6. Send email
         const emailSubject = 'Reset Your E-Serbisyo Account Password';
@@ -319,8 +505,16 @@ app.post('/api/v1/auth/forgot-password', passwordResetLimiter, async (req, res) 
             <p>Best regards,<br/>E-Serbisyo Barangay Malaya Support</p>
         `;
 
-        const queued=await sendEmail(email, emailSubject, emailHtml,{reset:true});
-        if(!queued.success)await db.execute('UPDATE tbl_PasswordReset SET is_used=TRUE WHERE token_hash=?',[tokenHash]);
+        const queued = await sendEmail(normalizedEmail, emailSubject, emailHtml, { reset: true });
+        if (!queued.success) await db.execute('UPDATE tbl_PasswordReset SET is_used=TRUE WHERE token_hash=?', [tokenHash]);
+
+        await logAction({
+            user_id: userId, user_type: 'System',
+            table_affected: 'auth', record_id: null,
+            action_type: 'user.forgot_password',
+            old_value: null, new_value: { email: normalizedEmail, is_resident: isResident },
+            ip_address: req.ip, user_agent: req.headers['user-agent']
+        });
 
         res.status(200).json({ status: 'success', message: 'If the account exists, password reset instructions will be emailed. Check your inbox and spam folder.' });
     } catch (error) {
@@ -333,7 +527,9 @@ app.post('/api/v1/auth/forgot-password', passwordResetLimiter, async (req, res) 
 app.post('/api/v1/auth/reset-password', passwordResetLimiter, async (req, res) => {
     try {
         const { email, token, new_password } = req.body;
-        if (!email || !token || !new_password) {
+        const normalizedEmail = String(email || '').trim().toLowerCase();
+
+        if (!normalizedEmail || !token || !new_password) {
             return res.status(400).json({ error: 'Email, reset token, and new password are required.' });
         }
 
@@ -348,19 +544,19 @@ app.post('/api/v1/auth/reset-password', passwordResetLimiter, async (req, res) =
         // 2. Query tbl_PasswordReset
         const [resets] = await db.query(
             'SELECT * FROM tbl_PasswordReset WHERE email = ? AND token_hash = ? AND is_used = FALSE AND expires_at > NOW() LIMIT 1',
-            [email, tokenHash]
+            [normalizedEmail, tokenHash]
         );
 
         if (resets.length === 0) {
             // Increment attempt_count on all valid tokens for this email on mismatch
             await db.query(
                 'UPDATE tbl_PasswordReset SET attempt_count = attempt_count + 1 WHERE email = ? AND is_used = FALSE AND expires_at > NOW()',
-                [email]
+                [normalizedEmail]
             );
             // Auto-invalidate tokens that have exceeded the attempt threshold
             await db.query(
                 'UPDATE tbl_PasswordReset SET is_used = TRUE WHERE email = ? AND attempt_count >= 5 AND is_used = FALSE',
-                [email]
+                [normalizedEmail]
             );
             return res.status(400).json({ error: 'Invalid or expired password reset link.' });
         }
@@ -377,16 +573,27 @@ app.post('/api/v1/auth/reset-password', passwordResetLimiter, async (req, res) =
         const hashedPassword = hashPassword(new_password);
 
         // 5. Update the user password in appropriate table
-        const connection=await db.getConnection();
-        try{
+        const connection = await db.getConnection();
+        try {
             await connection.beginTransaction();
-            const [claimed]=await connection.execute('UPDATE tbl_PasswordReset SET is_used=TRUE WHERE reset_id=? AND is_used=FALSE AND expires_at>NOW() AND attempt_count<5',[resetRecord.reset_id]);
-            if(!claimed.affectedRows){await connection.rollback();return res.status(400).json({error:'Invalid or expired password reset link.'});}
-            const [resident]=await connection.execute("UPDATE tbl_Residents SET password_hash=?,require_password_change=0 WHERE resident_id=? AND email_address=? AND account_status='Active'",[hashedPassword,resetRecord.user_id,email]);
-            if(!resident.affectedRows){const [official]=await connection.execute("UPDATE tbl_BarangayOfficials SET password_hash=?,require_password_change=0 WHERE user_id=? AND email_official=? AND account_status='Active'",[hashedPassword,resetRecord.user_id,email]);if(!official.affectedRows){await connection.rollback();return res.status(400).json({error:'User account unavailable.'});}}
-            await connection.execute('UPDATE tbl_PasswordReset SET is_used=TRUE WHERE email=?',[email]);
+            const [claimed] = await connection.execute('UPDATE tbl_PasswordReset SET is_used=TRUE WHERE reset_id=? AND is_used=FALSE AND expires_at>NOW() AND attempt_count<5', [resetRecord.reset_id]);
+            if (!claimed.affectedRows) { await connection.rollback(); return res.status(400).json({ error: 'Invalid or expired password reset link.' }); }
+            const [resident] = await connection.execute("UPDATE tbl_Residents SET password_hash=?,require_password_change=0 WHERE resident_id=? AND LOWER(TRIM(email_address))=? AND account_status='Active'", [hashedPassword, resetRecord.user_id, normalizedEmail]);
+            if (!resident.affectedRows) {
+                const [official] = await connection.execute("UPDATE tbl_BarangayOfficials SET password_hash=?,require_password_change=0 WHERE user_id=? AND LOWER(TRIM(email_official))=? AND account_status='Active'", [hashedPassword, resetRecord.user_id, normalizedEmail]);
+                if (!official.affectedRows) { await connection.rollback(); return res.status(400).json({ error: 'User account unavailable.' }); }
+            }
+            await connection.execute('UPDATE tbl_PasswordReset SET is_used=TRUE WHERE email=?', [normalizedEmail]);
             await connection.commit();
-        }catch(e){await connection.rollback();throw e;}finally{connection.release();}
+        } catch (e) { await connection.rollback(); throw e; } finally { connection.release(); }
+
+        await logAction({
+            user_id: resetRecord.user_id, user_type: 'System',
+            table_affected: 'auth', record_id: resetRecord.reset_id,
+            action_type: 'user.password_reset',
+            old_value: null, new_value: { email: normalizedEmail },
+            ip_address: req.ip, user_agent: req.headers['user-agent']
+        });
 
         res.status(200).json({ status: 'success', message: 'Password has been reset successfully. You can now log in.' });
     } catch (error) {
@@ -465,6 +672,15 @@ app.put('/api/v1/admin/settings/:setting_key', verifyJWT, roleGuard(['Super Admi
         }
         await logAction({user_id:req.user.id,user_type:'Official',table_affected:'tbl_SystemSettings',action_type:'UPDATE',new_value:{setting_key},ip_address:req.ip});
 
+        // Audit Log
+        await logAction({
+            user_id: req.user.id, user_type: 'Official',
+            table_affected: 'tbl_SystemSettings', record_id: null,
+            action_type: 'system.settings_update',
+            old_value: null, new_value: { setting_key, setting_value },
+            ip_address: req.ip, user_agent: req.headers['user-agent']
+        });
+
         res.status(200).json({ status: 'success', message: `Setting '${setting_key}' updated successfully.` });
     } catch (error) {
         res.status(500).json({status:'error',message:'Unable to complete the operation.'});
@@ -522,6 +738,15 @@ app.put('/api/v1/admin/document-types/:id', verifyJWT, roleGuard(['Captain', 'Se
 
         if (result.affectedRows === 0) return res.status(404).json({ error: 'Document type not found.' });
 
+        // Audit Log
+        await logAction({
+            user_id: req.user.id, user_type: 'Official',
+            table_affected: 'tbl_DocumentTypes', record_id: Number(id),
+            action_type: 'document_type.update',
+            old_value: null, new_value: { type_name, base_fee, is_available },
+            ip_address: req.ip, user_agent: req.headers['user-agent']
+        });
+
         res.status(200).json({ status: 'success', message: 'Document type updated successfully.' });
     } catch (error) {
         res.status(500).json({status:'error',message:'Unable to complete the operation.'});
@@ -542,6 +767,15 @@ app.put('/api/v1/admin/document-types/:id/layout', verifyJWT, roleGuard(['Captai
         const result = await auditedMutation(req,{table:'tbl_DocumentTypes',id,action:'UPDATE_LAYOUT',sql:'UPDATE tbl_DocumentTypes SET layout_config = ? WHERE doc_type_id = ?',params:[configString,id]});
 
         if (result.affectedRows === 0) return res.status(404).json({ error: 'Document type not found.' });
+
+        await logAction({
+            user_id: req.user.id, user_type: 'Official',
+            table_affected: 'tbl_DocumentTypes', record_id: Number(id),
+            action_type: 'document_type.layout_update',
+            old_value: null, new_value: { layout_config: configString },
+            ip_address: req.ip, user_agent: req.headers['user-agent']
+        });
+
         res.status(200).json({ status: 'success', message: 'Layout configuration updated successfully.' });
     } catch (error) {
         res.status(500).json({status:'error',message:'Unable to complete the operation.'});
@@ -610,6 +844,15 @@ app.post('/api/v1/admin/announcements', verifyJWT, roleGuard(['Captain', 'Admin'
         ]);
         await logAction({user_id:posted_by,user_type:'Official',table_affected:'tbl_Announcements',record_id:created.insertId,action_type:'CREATE',new_value:{status:finalStatus},ip_address:req.ip});
 
+        // Audit Log
+        await logAction({
+            user_id: posted_by, user_type: 'Official',
+            table_affected: 'tbl_Announcements', record_id: annResult.insertId,
+            action_type: 'announcement.create',
+            old_value: null, new_value: { title, status: finalStatus },
+            ip_address: req.ip, user_agent: req.headers['user-agent']
+        });
+
         const msg = finalStatus === 'Pending Approval'
             ? 'Announcement submitted for approval. It will be published once reviewed.'
             : 'Announcement created successfully.';
@@ -660,8 +903,9 @@ app.put('/api/v1/admin/announcements/:id', verifyJWT, roleGuard(['Captain', 'Adm
             if (userRole !== 'Admin' && status === 'Published' && announcement.status === 'Pending Approval') {
                 await logAction({
                     user_id: userId, user_type: 'Official', table_affected: 'tbl_Announcements',
-                    record_id: id, action_type: 'APPROVE_ANNOUNCEMENT',
-                    old_value: { status: announcement.status }, new_value: { status: 'Published' }
+                    record_id: id, action_type: 'announcement.approve',
+                    old_value: { status: announcement.status }, new_value: { status: 'Published' },
+                    ip_address: req.ip, user_agent: req.headers['user-agent']
                 });
             }
 
@@ -684,9 +928,10 @@ app.put('/api/v1/admin/announcements/:id', verifyJWT, roleGuard(['Captain', 'Adm
                 // Store rejection reason in Audit Log (new_value JSON) — zero schema changes
                 await logAction({
                     user_id: userId, user_type: 'Official', table_affected: 'tbl_Announcements',
-                    record_id: id, action_type: 'REJECT_ANNOUNCEMENT',
+                    record_id: id, action_type: 'announcement.reject',
                     old_value: { status: announcement.status },
-                    new_value: { status: 'Draft', rejection_reason }
+                    new_value: { status: 'Draft', rejection_reason },
+                    ip_address: req.ip, user_agent: req.headers['user-agent']
                 });
             }
         } else {
@@ -712,7 +957,7 @@ app.get('/api/v1/admin/announcements/:id/rejection-reason', verifyJWT, roleGuard
         const { id } = req.params;
         const [logs] = await db.query(
             `SELECT new_value FROM tbl_AuditLogs
-             WHERE table_affected = 'tbl_Announcements' AND record_id = ? AND action_type = 'REJECT_ANNOUNCEMENT'
+             WHERE table_affected = 'tbl_Announcements' AND record_id = ? AND action_type = 'announcement.reject'
              ORDER BY timestamp DESC LIMIT 1`,
             [id]
         );
@@ -781,6 +1026,15 @@ app.put('/api/v1/admin/residents/:id/status', verifyJWT, roleGuard(['Admin', 'Ca
         await logStatusChange(req.user.id,'Official','tbl_Residents',id,current[0].account_status,account_status,req.ip);
         if(account_status!==current[0].account_status)await sendEmail(current[0].email_address,'E-Serbisyo account status',`Your resident account status has been changed to ${account_status}. Sign in to review your account or contact the barangay.`);
 
+        // Audit Log
+        await logAction({
+            user_id: req.user.id, user_type: 'Official',
+            table_affected: 'tbl_Residents', record_id: Number(id),
+            action_type: 'resident.status_change',
+            old_value: null, new_value: { account_status },
+            ip_address: req.ip, user_agent: req.headers['user-agent']
+        });
+
         res.status(200).json({ status: 'success', message: `Resident account successfully marked as ${account_status}.` });
     } catch (error) {
         res.status(500).json({status:'error',message:'Unable to complete the operation.'});
@@ -809,7 +1063,7 @@ app.put('/api/v1/admin/residents/:id/profile',verifyJWT,roleGuard(['Super Admin'
 
 // Endpoint 20.6: Reject Resident Registration (Admin/Captain/Secretary)
 // NOTE: rejection_reason is NOT stored in tbl_Residents column (not in PDF schema).
-// It is stored in tbl_AuditLogs.new_value JSON (action_type: 'REJECT_REGISTRATION').
+// It is stored in tbl_AuditLogs.new_value JSON (action_type: 'registration.reject').
 app.put('/api/v1/admin/residents/:id/reject', verifyJWT, roleGuard(['Admin', 'Captain', 'Secretary']), async (req, res) => {
     try {
         const { id } = req.params;
@@ -841,9 +1095,10 @@ app.put('/api/v1/admin/residents/:id/reject', verifyJWT, roleGuard(['Admin', 'Ca
         // Store rejection reason in the Audit Log (new_value JSON) — zero schema changes
         await logAction({
             user_id: userId, user_type: 'Official', table_affected: 'tbl_Residents',
-            record_id: id, action_type: 'REJECT_REGISTRATION',
+            record_id: id, action_type: 'registration.reject',
             old_value: { account_status: 'Pending' },
-            new_value: { account_status: 'Blocked', rejection_reason }
+            new_value: { account_status: 'Blocked', rejection_reason },
+            ip_address: req.ip, user_agent: req.headers['user-agent']
         });
 
         res.status(200).json({ status: 'success', message: 'Registration rejected. Resident has been notified.' });
@@ -858,7 +1113,7 @@ app.get('/api/v1/admin/residents/:id/rejection-reason', verifyJWT, roleGuard(['A
         const { id } = req.params;
         const [logs] = await db.query(
             `SELECT new_value FROM tbl_AuditLogs
-             WHERE table_affected = 'tbl_Residents' AND record_id = ? AND action_type = 'REJECT_REGISTRATION'
+             WHERE table_affected = 'tbl_Residents' AND record_id = ? AND action_type = 'registration.reject'
              ORDER BY timestamp DESC LIMIT 1`,
             [id]
         );
@@ -1077,6 +1332,28 @@ app.get('/api/v1/admin/dashboard-stats', verifyJWT, roleGuard(['Admin', 'Captain
             WHERE account_status = 'Pending'
         `);
 
+        // 7. System health info
+        let dbStatus = 'connected';
+        let tableCount = 0;
+        let dbError = null;
+        try {
+            const [tables] = await db.query('SHOW TABLES');
+            tableCount = tables.length;
+        } catch (e) {
+            dbStatus = 'disconnected';
+            dbError = e.message;
+        }
+
+        // 8. Resident / Official counts
+        const [residentCount] = await db.query('SELECT COUNT(*) as c FROM tbl_Residents');
+        const [officialCount] = await db.query('SELECT COUNT(*) as c FROM tbl_BarangayOfficials');
+
+        // 9. Activity in last 24h
+        const [recentActivity] = await db.query(`
+            SELECT COUNT(*) as c FROM tbl_AuditLogs
+            WHERE timestamp >= DATE_SUB(NOW(), INTERVAL 24 HOUR)
+        `);
+
         res.status(200).json({ 
             status: 'success', 
             data: {
@@ -1092,7 +1369,19 @@ app.get('/api/v1/admin/dashboard-stats', verifyJWT, roleGuard(['Admin', 'Captain
                 documentDemand: docDemand,
                 trendData: trend,
                 recentPayments: recentPayments,
-                pendingResidents: Number(resStats[0].pending_residents || 0)
+                pendingResidents: Number(resStats[0].pending_residents || 0),
+                system: {
+                    uptime: Math.floor(process.uptime()),
+                    nodeVersion: process.version,
+                    platform: process.platform,
+                    memoryUsage: process.memoryUsage(),
+                    dbStatus,
+                    dbTables: tableCount,
+                    dbError,
+                    totalResidents: Number(residentCount[0].c || 0),
+                    totalOfficials: Number(officialCount[0].c || 0),
+                    activity24h: Number(recentActivity[0].c || 0)
+                }
             }
         });
     } catch (error) {
@@ -1224,7 +1513,15 @@ app.put('/api/v1/residents/me/password', verifyJWT, roleGuard(['Resident']), asy
             [hashedNew, residentId]
         );
 
-        res.status(200).json({ status: 'success', message: 'Password updated successfully and account secured.', token: generateToken({id:residentId,role:'Resident',passwordHash:hashedNew}) });
+        await logAction({
+            user_id: residentId, user_type: 'Resident',
+            table_affected: 'tbl_Residents', record_id: residentId,
+            action_type: 'user.password_change',
+            old_value: null, new_value: { changed_at: new Date().toISOString() },
+            ip_address: req.ip, user_agent: req.headers['user-agent']
+        });
+
+        res.status(200).json({ status: 'success', message: 'Password updated successfully and account secured.', token: generateToken({ id: residentId, role: 'Resident', passwordHash: hashedNew }) });
     } catch (error) {
         console.error("RESIDENT PASSWORD UPDATE ERROR:", error.message);
         res.status(500).json({status:'error',message:'Unable to complete the operation.'});
@@ -1392,7 +1689,6 @@ app.post('/api/v1/payments', verifyJWT, roleGuard(['Treasurer']), (req,res)=>{
 app.post('/api/v1/payments/exempt/:request_id',verifyJWT,roleGuard(['Treasurer']),(req,res)=>paymentHandler(req,res,true));
 
 // All status changes use the dedicated, validated workflow endpoints.
-
 app.put('/api/v1/requests/:request_id/ready', verifyJWT, roleGuard(['Admin', 'Captain', 'Secretary']), adminLimiter, async (req, res) => {
     try {
         const { request_id } = req.params;
@@ -1476,6 +1772,14 @@ app.post('/api/v1/admin/signatures/upload', verifyJWT, roleGuard(['Captain']), e
             ON DUPLICATE KEY UPDATE signature_blob = VALUES(signature_blob), uploaded_at = NOW()
         `, [req.user.id, filename]);
 
+        await logAction({
+            user_id: req.user.id, user_type: 'Official',
+            table_affected: 'tbl_DigitalSignatures', record_id: req.user.id,
+            action_type: 'document.signature_upload',
+            old_value: null, new_value: { filename },
+            ip_address: req.ip, user_agent: req.headers['user-agent']
+        });
+
         res.status(200).json({ status: 'success', message: 'Digital signature securely vaulted.', filename });
     } catch (error) { res.status(500).json({status:'error',message:'Unable to complete the operation.'}); }
 });
@@ -1555,6 +1859,14 @@ app.post('/api/v1/admin/document-types/:id/template', verifyJWT, roleGuard(['Cap
             [savedFilename, req.user.id, id]
         );
 
+        await logAction({
+            user_id: req.user.id, user_type: 'Official',
+            table_affected: 'tbl_DocumentTypes', record_id: Number(id),
+            action_type: 'document_type.template_upload',
+            old_value: null, new_value: { filename: savedFilename },
+            ip_address: req.ip, user_agent: req.headers['user-agent']
+        });
+
         res.status(200).json({
             status: 'success',
             message: 'Document template uploaded and encrypted successfully.',
@@ -1617,14 +1929,15 @@ app.post('/api/v1/admin/document-types/:id/test-pdf', verifyJWT, roleGuard(['Cap
 app.get('/api/v1/public/verify/:qr_hash', async (req, res) => {
     try {
         const { qr_hash } = req.params;
+        const normalizedInput = String(qr_hash || '').trim();
         const query = `
             SELECT r.reference_no, r.request_status, r.date_requested, dt.type_name, dt.validity_days, res.first_name, res.last_name, r.pickup_date
             FROM tbl_Requests r
             JOIN tbl_Residents res ON r.resident_id = res.resident_id
             JOIN tbl_DocumentTypes dt ON r.doc_type_id = dt.doc_type_id
-            WHERE r.qr_code_string = ?
+            WHERE r.qr_code_string = ? OR r.reference_no = ?
         `;
-        const [rows] = await db.query(query, [qr_hash]);
+        const [rows] = await db.query(query, [normalizedInput, normalizedInput]);
 
         if (rows.length === 0) {
             return res.status(200).json({ status: 'invalid', message: 'This document record was not found or may be a forgery.' });
@@ -1632,24 +1945,32 @@ app.get('/api/v1/public/verify/:qr_hash', async (req, res) => {
 
         const doc = rows[0];
         const allowedStatuses = ['Issued'];
-        const expiry = doc.pickup_date ? new Date(new Date(doc.pickup_date).getTime() + Number(doc.validity_days || 180)*86400000) : null;
+        const expiry = doc.pickup_date ? new Date(new Date(doc.pickup_date).getTime() + Number(doc.validity_days || 180) * 86400000) : null;
         const isValid = allowedStatuses.includes(doc.request_status) && expiry && expiry > new Date();
 
-        let message = 'This is an authentic Barangay Document.';
-        if (doc.request_status === 'Processing') {
+        let message = 'This document request has been recorded and is currently under review.';
+        if (doc.request_status === 'For Verification') {
+            message = 'This document request has been recorded and is currently being verified.';
+        } else if (doc.request_status === 'For Payment') {
+            message = 'This document request has been recorded and is awaiting payment clearance.';
+        } else if (doc.request_status === 'Processing') {
             message = 'This document has been generated and is currently in processing.';
         } else if (doc.request_status === 'Ready for Pickup') {
             message = 'This document is authentic and is ready for pickup at the Barangay Hall.';
+        } else if (doc.request_status === 'Issued') {
+            message = 'This is an authentic Barangay Document.';
         }
+
+        const issuedOn = doc.request_status === 'Issued' ? doc.pickup_date : null;
 
         res.status(200).json({
             status: isValid ? 'Valid' : 'Revoked/Invalid',
-            message: isValid ? message : 'This document is no longer valid or has not been officially issued.',
+            message: isValid ? message : 'This request was cancelled or rejected and is no longer valid.',
             details: {
                 reference: doc.reference_no,
                 document: doc.type_name,
                 owner: `${doc.first_name} ${doc.last_name}`,
-                issued_on: doc.pickup_date,
+                issued_on: issuedOn,
                 requested_on: doc.date_requested,
                 status: doc.request_status
             }
@@ -1705,10 +2026,11 @@ app.post('/api/v1/admin/officials', verifyJWT, roleGuard(['Super Admin']), async
             user_type: 'Official',
             table_affected: 'tbl_BarangayOfficials',
             record_id: result.insertId,
-            action_type: 'CREATE',
+            action_type: 'official.create',
             old_value: null,
             new_value: { official_id, username, role },
-            ip_address: req.ip
+            ip_address: req.ip,
+            user_agent: req.headers['user-agent']
         });
 
         res.status(201).json({
@@ -1769,10 +2091,11 @@ app.put('/api/v1/admin/officials/:id/status', verifyJWT, roleGuard(['Super Admin
             user_type: 'Official',
             table_affected: 'tbl_BarangayOfficials',
             record_id: id,
-            action_type: 'STATUS_CHANGE',
+            action_type: 'official.status_change',
             old_value: { account_status: current[0].account_status },
             new_value: { account_status },
-            ip_address: req.ip
+            ip_address: req.ip,
+            user_agent: req.headers['user-agent']
         });
 
         res.status(200).json({
@@ -1799,7 +2122,7 @@ app.get('/api/v1/admin/audit-logs', verifyJWT, roleGuard(['Super Admin']), async
         const query = `
             SELECT 
                 a.log_id, a.user_id, a.user_type, a.table_affected, a.record_id, 
-                a.action_type, a.old_value, a.new_value, a.timestamp, a.ip_address,
+                a.action_type, a.outcome, a.old_value, a.new_value, a.timestamp, a.ip_address, a.user_agent,
                 o.full_name as official_name, o.role as official_role,
                 r.first_name as res_first, r.last_name as res_last
             FROM tbl_AuditLogs a
@@ -1849,13 +2172,13 @@ app.delete('/api/v1/admin/officials/:id', verifyJWT, roleGuard(['Super Admin']),
             user_type: 'Official',
             table_affected: 'tbl_BarangayOfficials',
             record_id: id,
-            action_type: 'DELETE',
+            action_type: 'official.delete',
             old_value: { username: target[0].username, role: target[0].role },
             new_value: null,
-            ip_address: req.ip
+            ip_address: req.ip,
+            user_agent: req.headers['user-agent']
         });
 
-        // Permanently remove from tbl_BarangayOfficials
         await db.query('DELETE FROM tbl_BarangayOfficials WHERE user_id = ?', [id]);
 
         res.status(200).json({ status: 'success', message: 'Official account permanently removed.' });
@@ -1905,10 +2228,11 @@ app.post('/api/v1/admin/backups/create', verifyJWT, roleGuard(['Super Admin']), 
             user_type: 'Official',
             table_affected: 'tbl_SystemSettings',
             record_id: null,
-            action_type: 'BACKUP_CREATED',
+            action_type: 'system.backup',
             old_value: null,
             new_value: { filename: result.filename },
-            ip_address: req.ip
+            ip_address: req.ip,
+            user_agent: req.headers['user-agent']
         });
 
         res.status(201).json({ status: 'success', message: 'Backup created successfully.', filename: result.filename });
@@ -1948,10 +2272,11 @@ app.post('/api/v1/admin/backups/restore/:filename', verifyJWT, roleGuard(['Super
             user_type: 'Official',
             table_affected: 'tbl_SystemSettings',
             record_id: null,
-            action_type: 'SYSTEM_RESTORED',
+            action_type: 'system.restore',
             old_value: null,
             new_value: { restored_from: filename },
-            ip_address: req.ip
+            ip_address: req.ip,
+            user_agent: req.headers['user-agent']
         });
 
         res.status(200).json({ status: 'success', message: 'System database and files successfully restored.' });
@@ -1978,10 +2303,11 @@ app.delete('/api/v1/admin/backups/:filename', verifyJWT, roleGuard(['Super Admin
             user_type: 'Official',
             table_affected: 'tbl_SystemSettings',
             record_id: null,
-            action_type: 'BACKUP_DELETED',
+            action_type: 'system.backup_delete',
             old_value: null,
             new_value: { filename },
-            ip_address: req.ip
+            ip_address: req.ip,
+            user_agent: req.headers['user-agent']
         });
 
         res.status(200).json({ status: 'success', message: 'Backup file deleted successfully.' });
@@ -2050,7 +2376,7 @@ if (shouldRunCron) {
                         await db.query("UPDATE tbl_Residents SET id_proof_image = NULL WHERE resident_id = ?", [resident.resident_id]);
                         await logAction({
                             user_id: 0, user_type: 'System', table_affected: 'tbl_Residents',
-                            record_id: resident.resident_id, action_type: 'AUTO_DELETE_ID_PROOF',
+                            record_id: resident.resident_id, action_type: 'document.auto_delete_id_proof',
                             old_value: { id_proof_image: resident.id_proof_image }, new_value: { id_proof_image: null }
                         });
                         console.log(`[AUTO-DELETE] Deleted ID proof for resident ${resident.resident_id}`);

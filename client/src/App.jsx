@@ -11,6 +11,7 @@ const Register = lazy(() => import('./pages/public/Register'));
 const Home = lazy(() => import('./pages/public/Home'));
 const ForgotPassword = lazy(() => import('./pages/public/ForgotPassword'));
 const ResetPassword = lazy(() => import('./pages/public/ResetPassword'));
+const VerifyEmail = lazy(() => import('./pages/public/VerifyEmail'));
 const ResidentDashboard = lazy(() => import('./pages/resident/Dashboard'));
 const Notifications = lazy(() => import('./pages/resident/Notifications'));
 const RequestWizard = lazy(() => import('./pages/resident/RequestWizard'));
@@ -61,6 +62,7 @@ export default function App() {
           <Route path="verify/:hash?" element={<VerifyQR />} />
           <Route path="forgot-password" element={<ForgotPassword />} />
           <Route path="reset-password" element={<ResetPassword />} />
+          <Route path="verify-email" element={<VerifyEmail />} />
         </Route>
 
         {/* ============================== */}
