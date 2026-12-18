@@ -1,12 +1,10 @@
-const path = require('path');
-require('dotenv').config({ path: 'c:/Users/reyma/Desktop/Development/Barangay System/server/.env' });
-const db = require('c:/Users/reyma/Desktop/Development/Barangay System/server/config/db');
-const { hashPassword, encryptData } = require('c:/Users/reyma/Desktop/Development/Barangay System/server/utils/crypto');
-const axios = require('axios');
+require('../config/env');
+if (!process.argv.includes('--test-db') || !process.env.DB_NAME?.endsWith('_test')) { console.error('Only run against an isolated *_test database with --test-db.'); process.exit(1); }
+const db=require('../config/db');
+const {hashPassword,encryptData}=require('../utils/crypto');
 
 async function testResidentForcePassword() {
   console.log("=== STARTING RESIDENT FORCE PASSWORD CHANGE INTEGRATION TEST ===");
-  const serverUrl = `http://localhost:${process.env.PORT || 5000}/api/v1`;
   const quickRegEmail = `quick.resident.test.${Date.now()}@example.com`;
   const selfRegEmail = `self.resident.test.${Date.now()}@example.com`;
   let quickResidentId = null;

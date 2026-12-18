@@ -14,15 +14,22 @@ import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
 import InboxOutlinedIcon from '@mui/icons-material/InboxOutlined';
 
 import api from '../../utils/axios';
+import { useFeatures } from '../../context/features';
 import { useSnackbar } from '../../context/SnackbarContext.jsx';
 
 export default function MyRequests() {
   const showSnackbar = useSnackbar();
   const navigate = useNavigate();
+  const {isEnabled}=useFeatures();
   const [searchParams] = useSearchParams();
   const [requests, setRequests] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const cancelRequest=async row=>{
+    if(!window.confirm(`Cancel request ${row.reference_no}?`))return;
+    try{await api.put(`/requests/${row.request_id}/cancel`);setRequests(prev=>prev.map(r=>r.request_id===row.request_id?{...r,request_status:'Cancelled'}:r));showSnackbar('Request cancelled.','success');}
+    catch(e){showSnackbar(e.response?.data?.error||'Could not cancel request. Refresh and try again.','error');}
+  };
 
   // Filter States
   const [searchTerm, setSearchTerm] = useState('');
@@ -109,6 +116,7 @@ export default function MyRequests() {
           variant="contained" 
           startIcon={<AddIcon />} 
           onClick={() => navigate('/resident/wizard')}
+                       style={{display:isEnabled('document_requests_enabled')?undefined:'none'}}
           sx={{ borderRadius: 3, px: 3, py: 1.2, fontWeight: 'bold', boxShadow: 3 }}
         >
           New Request
@@ -195,12 +203,12 @@ export default function MyRequests() {
                     <TableCell sx={{ fontWeight: 'bold', color: 'primary.main' }}>{row.reference_no}</TableCell>
                     <TableCell>{row.type_name}</TableCell>
                     <TableCell>
-                      {new Date(row.date_requested).toLocaleDateString('en-PH', { month: 'short', day: 'numeric', year: 'numeric' })}
+                      {new Date(row.date_requested).toLocaleDateString('en-PH', { timeZone:'Asia/Manila', month: 'short', day: 'numeric', year: 'numeric' })}
                     </TableCell>
-                    <TableCell>{getStatusChip(row.request_status, row.rejection_reason)}</TableCell>
+                    <TableCell>{getStatusChip(row.request_status, row.rejection_reason)}{['Pending','For Verification','For Payment'].includes(row.request_status)&&<Button size="small" color="error" onClick={()=>cancelRequest(row)}>Cancel</Button>}</TableCell>
                     <TableCell align="right">
                       {row.pickup_date 
-                        ? <Typography fontWeight="500">{new Date(row.pickup_date).toLocaleDateString()}</Typography>
+                        ? <Typography fontWeight="500">{new Date(row.pickup_date).toLocaleDateString('en-PH', {timeZone:'Asia/Manila'})}</Typography>
                         : <Typography variant="caption" color="text.secondary">TBD</Typography>
                       }
                     </TableCell>
@@ -219,7 +227,7 @@ export default function MyRequests() {
                     <Typography variant="subtitle2" fontWeight="bold" color="primary.main">
                       {row.reference_no}
                     </Typography>
-                    {getStatusChip(row.request_status, row.rejection_reason)}
+                    {getStatusChip(row.request_status, row.rejection_reason)}{['Pending','For Verification','For Payment'].includes(row.request_status)&&<Button size="small" color="error" onClick={()=>cancelRequest(row)}>Cancel</Button>}
                   </Box>
                   <Typography variant="body1" fontWeight="bold" sx={{ mb: 1 }}>
                     {row.type_name}
@@ -229,14 +237,14 @@ export default function MyRequests() {
                     <Box>
                       <Typography variant="caption" display="block">Filed Date</Typography>
                       <Typography variant="body2" fontWeight="500">
-                        {new Date(row.date_requested).toLocaleDateString('en-PH', { month: 'short', day: 'numeric', year: 'numeric' })}
+                        {new Date(row.date_requested).toLocaleDateString('en-PH', { timeZone:'Asia/Manila', month: 'short', day: 'numeric', year: 'numeric' })}
                       </Typography>
                     </Box>
                     <Box sx={{ textAlign: 'right' }}>
                       <Typography variant="caption" display="block">Pickup Date</Typography>
                       <Typography variant="body2" fontWeight="500">
                         {row.pickup_date 
-                          ? new Date(row.pickup_date).toLocaleDateString()
+                          ? new Date(row.pickup_date).toLocaleDateString('en-PH', {timeZone:'Asia/Manila'})
                           : 'TBD'}
                       </Typography>
                     </Box>

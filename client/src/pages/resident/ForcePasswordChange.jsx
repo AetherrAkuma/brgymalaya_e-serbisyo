@@ -55,10 +55,11 @@ export default function ForcePasswordChange() {
 
     setLoading(true);
     try {
-      await api.put('/residents/me/password', { 
+      const passwordResponse = await api.put('/residents/me/password', {
         current_password: passwords.current, 
         new_password: passwords.new 
       });
+      if(passwordResponse.data.token) localStorage.setItem('token',passwordResponse.data.token);
 
       showSnackbar("Password updated successfully. Your account is now secured.", "success");
       

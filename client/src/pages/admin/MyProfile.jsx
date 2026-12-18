@@ -20,7 +20,7 @@ export default function MyProfile() {
   const [loading, setLoading] = useState(true);
   const [passwords, setPasswords] = useState({ current: '', new: '', confirm: '' });
   const [pwLoading, setPwLoading] = useState(false);
-  const [message, setMessage] = useState({ type: '', text: '' });
+  const [, setMessage] = useState({ type: '', text: '' });
   
   // Signature States
   const [sigPreview, setSigPreview] = useState(null);
@@ -58,7 +58,8 @@ export default function MyProfile() {
     if (passwords.new !== passwords.confirm) return showSnackbar("Passwords do not match.", "warning");
     setPwLoading(true);
     try {
-      await api.put('/admin/profile/password', { current_password: passwords.current, new_password: passwords.new });
+      const passwordResponse = await api.put('/admin/profile/password', { current_password: passwords.current, new_password: passwords.new });
+      if(passwordResponse.data.token) localStorage.setItem('token',passwordResponse.data.token);
       showSnackbar("Password updated successfully!", "success");
       setPasswords({ current: '', new: '', confirm: '' });
     } catch (err) { showSnackbar(err.response?.data?.error || 'Failed to update password.', "error"); }
@@ -82,7 +83,7 @@ export default function MyProfile() {
 
       setMessage({ type: 'success', text: 'Digital Signature securely vaulted.' });
       fetchSignature(); // Refresh preview
-    } catch (err) {
+    } catch {
       showSnackbar("Upload failed. Ensure the file is a PNG under 2MB.", "error");
     } finally {
       setUploadingSig(false);
@@ -97,7 +98,7 @@ export default function MyProfile() {
 
       <Grid container spacing={4}>
         {/* LEFT COLUMN: Summary */}
-        <Grid item xs={12} md={4}>
+        <Grid size={{xs:12,md:4}}>
           <Paper elevation={0} sx={{ p: 4, textAlign: 'center', borderRadius: 4, border: '1px solid #e2e8f0' }}>
             <Avatar sx={{ width: 100, height: 100, mx: 'auto', mb: 2, bgcolor: 'primary.main', fontSize: '2.5rem' }}>{profile?.full_name?.charAt(0)}</Avatar>
             <Typography variant="h6" fontWeight="bold">{profile?.full_name}</Typography>
@@ -137,13 +138,13 @@ export default function MyProfile() {
         </Grid>
 
         {/* RIGHT COLUMN: Forms */}
-        <Grid item xs={12} md={8}>
+        <Grid size={{xs:12,md:8}}>
           <Stack spacing={4}>
             <Paper elevation={0} sx={{ p: 4, borderRadius: 4, border: '1px solid #e2e8f0' }}>
               <Typography variant="h6" fontWeight="bold" sx={{ mb: 3, display: 'flex', alignItems: 'center', gap: 1 }}><BadgeIcon color="primary" /> Official Information</Typography>
               <Grid container spacing={3}>
-                <Grid item xs={12} sm={6}><TextField fullWidth label="Full Name" value={profile?.full_name} InputProps={{ readOnly: true }} variant="filled" /></Grid>
-                <Grid item xs={12} sm={6}><TextField fullWidth label="Email" value={profile?.email_official} InputProps={{ readOnly: true }} variant="filled" /></Grid>
+                <Grid size={{xs:12,sm:6}}><TextField fullWidth label="Full Name" value={profile?.full_name} InputProps={{ readOnly: true }} variant="filled" /></Grid>
+                <Grid size={{xs:12,sm:6}}><TextField fullWidth label="Email" value={profile?.email_official} InputProps={{ readOnly: true }} variant="filled" /></Grid>
               </Grid>
             </Paper>
 

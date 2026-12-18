@@ -76,7 +76,7 @@ export default function Profile() {
       if (res.data.filename) {
         setProfile(prev => ({ ...prev, id_proof_image: res.data.filename }));
       }
-    } catch (err) {
+    } catch {
       setMsg({ type: 'error', text: 'Failed to upload ID. Please check the file size and try again.' });
     } finally {
       setUploading(false);

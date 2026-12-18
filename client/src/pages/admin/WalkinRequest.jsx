@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { 
   Box, Paper, Typography, Stepper, Step, StepLabel, Button, 
@@ -101,12 +101,7 @@ export default function WalkinRequest() {
   const [submitError, setSubmitError] = useState('');
   const [submitResult, setSubmitResult] = useState(null);
 
-  useEffect(() => {
-    fetchResidents();
-    fetchDocs();
-  }, []);
-
-  const fetchResidents = async () => {
+  const fetchResidents = useCallback(async () => {
     try {
       const res = await api.get('/admin/residents');
       // Only active/approved residents can file requests
@@ -117,9 +112,9 @@ export default function WalkinRequest() {
     } finally {
       setLoadingResidents(false);
     }
-  };
+  }, [showSnackbar]);
 
-  const fetchDocs = async () => {
+  const fetchDocs = useCallback(async () => {
     try {
       const res = await api.get('/public/document-types');
       setAvailableDocs(res.data.data);
@@ -128,7 +123,9 @@ export default function WalkinRequest() {
     } finally {
       setLoadingDocs(false);
     }
-  };
+  }, []);
+
+  useEffect(() => { fetchResidents(); fetchDocs(); }, [fetchResidents, fetchDocs]);
 
   const handleNext = () => setActiveStep((prev) => prev + 1);
   const handleBack = () => setActiveStep((prev) => prev - 1);
@@ -293,11 +290,11 @@ export default function WalkinRequest() {
             <Typography variant="h6" fontWeight="bold" color="#0f172a">{selectedResident.first_name} {selectedResident.last_name}</Typography>
             
             <Grid container spacing={2} sx={{ mt: 1 }}>
-              <Grid item xs={12} sm={6}>
+              <Grid size={{xs:12,sm:6}}>
                 <Typography variant="caption" color="text.secondary" display="block">Email Address</Typography>
                 <Typography variant="body2" fontWeight="500">{selectedResident.email_address}</Typography>
               </Grid>
-              <Grid item xs={12} sm={6}>
+              <Grid size={{xs:12,sm:6}}>
                 <Typography variant="caption" color="text.secondary" display="block">Street Address</Typography>
                 <Typography variant="body2" fontWeight="500">{selectedResident.address_street}</Typography>
               </Grid>
@@ -322,7 +319,7 @@ export default function WalkinRequest() {
             availableDocs.map((doc) => {
               const isSelected = formData.doc_type_id === doc.doc_type_id;
               return (
-                <Grid item xs={12} sm={6} key={doc.doc_type_id}>
+                <Grid size={{xs:12,sm:6}} key={doc.doc_type_id}>
                   <Card 
                     elevation={isSelected ? 1 : 0}
                     sx={{ 
@@ -432,41 +429,41 @@ export default function WalkinRequest() {
 
       <Paper elevation={0} sx={{ p: 3, border: '1px solid #e2e8f0', borderRadius: 3, bgcolor: '#f8fafc', mt: 2 }}>
         <Grid container spacing={2}>
-          <Grid item xs={4}>
+          <Grid size={{xs:4}}>
             <Typography variant="caption" color="text.secondary" fontWeight="bold">CONSTITUENT</Typography>
           </Grid>
-          <Grid item xs={8}>
+          <Grid size={{xs:8}}>
             <Typography variant="body2" fontWeight="bold">{selectedResident?.first_name} {selectedResident?.last_name}</Typography>
             <Typography variant="caption" color="text.secondary" display="block">{selectedResident?.email_address}</Typography>
           </Grid>
 
-          <Grid item xs={12}><Divider /></Grid>
+          <Grid size={{xs:12}}><Divider /></Grid>
 
-          <Grid item xs={4}>
+          <Grid size={{xs:4}}>
             <Typography variant="caption" color="text.secondary" fontWeight="bold">REQUEST SERVICE</Typography>
           </Grid>
-          <Grid item xs={8}>
+          <Grid size={{xs:8}}>
             <Typography variant="body2" fontWeight="bold">{selectedDocInfo?.type_name}</Typography>
             <Typography variant="caption" color="text.secondary" display="block">
               {isJobseeker ? `[FIRST-TIME JOBSEEKER] ${formData.purpose}` : formData.purpose}
             </Typography>
           </Grid>
 
-          <Grid item xs={12}><Divider /></Grid>
+          <Grid size={{xs:12}}><Divider /></Grid>
 
-          <Grid item xs={4}>
+          <Grid size={{xs:4}}>
             <Typography variant="caption" color="text.secondary" fontWeight="bold">SUPPORTING FILES</Typography>
           </Grid>
-          <Grid item xs={8}>
+          <Grid size={{xs:8}}>
             <Typography variant="body2">{supportingFiles.length > 0 ? `${supportingFiles.length} file(s) attached` : 'None'}</Typography>
           </Grid>
 
-          <Grid item xs={12}><Divider /></Grid>
+          <Grid size={{xs:12}}><Divider /></Grid>
 
-          <Grid item xs={4}>
+          <Grid size={{xs:4}}>
             <Typography variant="caption" color="text.secondary" fontWeight="bold">TOTAL FEE</Typography>
           </Grid>
-          <Grid item xs={8}>
+          <Grid size={{xs:8}}>
             <Typography variant="body2" fontWeight="bold" color="primary.main">
               {isJobseeker ? '₱0.00 (Exempted under RA 11261)' : `₱${selectedDocInfo?.base_fee || 0}`}
             </Typography>
@@ -687,19 +684,19 @@ export default function WalkinRequest() {
                 {/* Step 0: Profile */}
                 {registerActiveStep === 0 && (
                   <Grid container spacing={3} sx={{ animation: 'fadeInStep 0.3s ease-out' }}>
-                    <Grid item xs={12} sm={6}>
+                    <Grid size={{xs:12,sm:6}}>
                       <TextField required fullWidth label="First Name" name="first_name" value={registerForm.first_name} onChange={handleRegisterChange} />
                     </Grid>
-                    <Grid item xs={12} sm={6}>
+                    <Grid size={{xs:12,sm:6}}>
                       <TextField fullWidth label="Middle Name (Optional)" name="middle_name" value={registerForm.middle_name} onChange={handleRegisterChange} />
                     </Grid>
-                    <Grid item xs={12}>
+                    <Grid size={{xs:12}}>
                       <TextField required fullWidth label="Last Name" name="last_name" value={registerForm.last_name} onChange={handleRegisterChange} />
                     </Grid>
-                    <Grid item xs={12} sm={6}>
+                    <Grid size={{xs:12,sm:6}}>
                       <TextField required fullWidth type="date" name="date_of_birth" label="Date of Birth" InputLabelProps={{ shrink: true }} value={registerForm.date_of_birth} onChange={handleRegisterChange} inputProps={{ max: new Date().toISOString().split('T')[0] }} />
                     </Grid>
-                    <Grid item xs={12} sm={6}>
+                    <Grid size={{xs:12,sm:6}}>
                       <FormControl required fullWidth>
                         <InputLabel>Civil Status</InputLabel>
                         <Select name="civil_status" value={registerForm.civil_status} label="Civil Status" onChange={handleRegisterChange}>
@@ -716,13 +713,13 @@ export default function WalkinRequest() {
                 {/* Step 1: Contact & Address */}
                 {registerActiveStep === 1 && (
                   <Grid container spacing={3} sx={{ animation: 'fadeInStep 0.3s ease-out' }}>
-                    <Grid item xs={12} sm={6}>
+                    <Grid size={{xs:12,sm:6}}>
                       <TextField required fullWidth type="email" name="email_address" label="Email Address" value={registerForm.email_address} onChange={handleRegisterChange} />
                     </Grid>
-                    <Grid item xs={12} sm={6}>
+                    <Grid size={{xs:12,sm:6}}>
                       <TextField required fullWidth name="contact_number" label="Contact Number" placeholder="09XXXXXXXXX" value={registerForm.contact_number} onChange={handleRegisterChange} />
                     </Grid>
-                    <Grid item xs={12}>
+                    <Grid size={{xs:12}}>
                       <TextField required fullWidth name="address_street" label="Complete Street Address" placeholder="House/Block/Lot No., Street Name, Sitio/Purok" multiline rows={3} value={registerForm.address_street} onChange={handleRegisterChange} />
                     </Grid>
                   </Grid>
@@ -769,35 +766,35 @@ export default function WalkinRequest() {
                   <Box sx={{ animation: 'fadeInStep 0.3s ease-out' }}>
                     <Paper elevation={0} sx={{ p: 2.5, border: '1px solid #e2e8f0', borderRadius: 3, bgcolor: '#f8fafc', fontSize: '0.875rem' }}>
                       <Grid container spacing={2}>
-                        <Grid item xs={4}><Typography variant="body2" color="text.secondary">Full Name</Typography></Grid>
-                        <Grid item xs={8}>
+                        <Grid size={{xs:4}}><Typography variant="body2" color="text.secondary">Full Name</Typography></Grid>
+                        <Grid size={{xs:8}}>
                           <Typography variant="body2" fontWeight="bold">
                             {registerForm.last_name}, {registerForm.first_name} {registerForm.middle_name ? `${registerForm.middle_name} ` : ''}
                           </Typography>
                         </Grid>
 
-                        <Grid item xs={4}><Typography variant="body2" color="text.secondary">Birth Date</Typography></Grid>
-                        <Grid item xs={8}>
-                          <Typography variant="body2" fontWeight="bold">{registerForm.date_of_birth ? new Date(registerForm.date_of_birth).toLocaleDateString() : ''}</Typography>
+                        <Grid size={{xs:4}}><Typography variant="body2" color="text.secondary">Birth Date</Typography></Grid>
+                        <Grid size={{xs:8}}>
+                          <Typography variant="body2" fontWeight="bold">{registerForm.date_of_birth ? new Date(registerForm.date_of_birth).toLocaleDateString('en-PH', {timeZone:'Asia/Manila'}) : ''}</Typography>
                         </Grid>
 
-                        <Grid item xs={4}><Typography variant="body2" color="text.secondary">Status / Contact</Typography></Grid>
-                        <Grid item xs={8}>
+                        <Grid size={{xs:4}}><Typography variant="body2" color="text.secondary">Status / Contact</Typography></Grid>
+                        <Grid size={{xs:8}}>
                           <Typography variant="body2" fontWeight="bold">{registerForm.civil_status} | {registerForm.contact_number}</Typography>
                         </Grid>
 
-                        <Grid item xs={4}><Typography variant="body2" color="text.secondary">Email Address</Typography></Grid>
-                        <Grid item xs={8}>
+                        <Grid size={{xs:4}}><Typography variant="body2" color="text.secondary">Email Address</Typography></Grid>
+                        <Grid size={{xs:8}}>
                           <Typography variant="body2" fontWeight="bold">{registerForm.email_address}</Typography>
                         </Grid>
 
-                        <Grid item xs={4}><Typography variant="body2" color="text.secondary">Address</Typography></Grid>
-                        <Grid item xs={8}>
+                        <Grid size={{xs:4}}><Typography variant="body2" color="text.secondary">Address</Typography></Grid>
+                        <Grid size={{xs:8}}>
                           <Typography variant="body2" fontWeight="bold">{registerForm.address_street}</Typography>
                         </Grid>
 
-                        <Grid item xs={4}><Typography variant="body2" color="text.secondary">ID Verification</Typography></Grid>
-                        <Grid item xs={8}>
+                        <Grid size={{xs:4}}><Typography variant="body2" color="text.secondary">ID Verification</Typography></Grid>
+                        <Grid size={{xs:8}}>
                           <Typography variant="body2" color="success.main" fontWeight="bold">
                             ✓ Attached: {registerIdProof?.name}
                           </Typography>

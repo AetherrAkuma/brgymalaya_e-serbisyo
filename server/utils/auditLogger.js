@@ -34,7 +34,7 @@ async function logAction({ user_id, user_type, table_affected, record_id, action
             user_id,
             user_type,
             table_affected,
-            record_id,
+            record_id ?? null,
             action_type,
             oldValueStr,
             newValueStr,

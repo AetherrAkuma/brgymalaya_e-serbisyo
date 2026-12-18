@@ -1,9 +1,10 @@
 import { useState, useEffect } from 'react';
+import { philippineDateInput } from '../../utils/philippineTime';
 import { 
   Box, Paper, Typography, Table, TableBody, TableCell, TableContainer, 
   TableHead, TableRow, Chip, Button, Dialog, DialogTitle, DialogContent, 
   DialogActions, TextField, MenuItem, FormControlLabel, Switch, Stack, 
-  IconButton, CircularProgress, Alert, Tooltip, Divider
+  IconButton, CircularProgress, Alert, Tooltip, Divider, Card
 } from '@mui/material';
 
 import CampaignIcon from '@mui/icons-material/Campaign';
@@ -46,12 +47,12 @@ export default function ManageAnnouncements() {
 
   const [formData, setFormData] = useState({
     title: '', content_text: '', target_audience: 'All', 
-    status: 'Draft', is_pinned: false, expiry_date: '',
+    status: 'Draft', is_pinned: false, date_posted: '', expiry_date: '',
     image_path: '', external_link: ''
   });
 
   const userRole = localStorage.getItem('role') || 'Official';
-  const isCaptainOrSecretary = ['Captain', 'Secretary'].includes(userRole);
+  const isCaptainOrSecretary = ['Super Admin','Captain', 'Secretary'].includes(userRole);
   const isAdmin = userRole === 'Admin';
   const canDelete = ['Super Admin', 'Captain'].includes(userRole);
 
@@ -78,7 +79,7 @@ export default function ManageAnnouncements() {
           try {
             const r = await api.get(`/admin/announcements/${id}/rejection-reason`);
             if (r.data.rejection_reason) reasonMap[id] = r.data.rejection_reason;
-          } catch (_) { /* non-critical */ }
+          } catch { /* non-critical */ }
         }));
         setRejectionReasons(reasonMap);
       } else {
@@ -92,13 +93,12 @@ export default function ManageAnnouncements() {
     setImageFile(null);
     if (announcement) {
       setEditingId(announcement.announcement_id);
-      const formattedDate = announcement.expiry_date 
-        ? new Date(announcement.expiry_date).toISOString().split('T')[0] : '';
+      const formattedDate = philippineDateInput(announcement.expiry_date);
       const parts = (announcement.content_body || '').split('|||LINK|||');
       const existingImage = announcement.image_path || '';
       setImagePreview(existingImage
         ? (existingImage.startsWith('/uploads/')
-            ? `${import.meta.env.VITE_API_BASE_URL?.replace('/api/v1','') || 'http://localhost:3000'}${existingImage}`
+            ? `${import.meta.env.VITE_API_BASE_URL?.replace('/api/v1','') || ''}${existingImage}`
             : existingImage)
         : '');
       setFormData({
@@ -107,7 +107,7 @@ export default function ManageAnnouncements() {
         target_audience: announcement.target_audience,
         status: announcement.status,
         is_pinned: announcement.is_pinned === 1,
-        expiry_date: formattedDate,
+        date_posted: philippineDateInput(announcement.date_posted), expiry_date: formattedDate,
         image_path: existingImage,
         external_link: parts[1] || ''
       });
@@ -116,7 +116,7 @@ export default function ManageAnnouncements() {
       setImagePreview('');
       setFormData({ 
         title: '', content_text: '', target_audience: 'All', status: 'Draft', 
-        is_pinned: false, expiry_date: '', image_path: '', external_link: '' 
+        is_pinned: false, date_posted: '', expiry_date: '', image_path: '', external_link: ''
       });
     }
     setModalOpen(true);
@@ -173,7 +173,7 @@ export default function ManageAnnouncements() {
         target_audience: formData.target_audience,
         status: formData.status,
         is_pinned: formData.is_pinned,
-        expiry_date: formData.expiry_date,
+        date_posted: formData.date_posted, expiry_date: formData.expiry_date,
         image_path: finalImagePath
       };
 
@@ -202,14 +202,14 @@ export default function ManageAnnouncements() {
     try {
       await api.put(`/admin/announcements/${id}`, { status: newStatus, is_pinned: currentPinned });
       fetchAnnouncements();
-    } catch (err) { showSnackbar("Failed to update status.", "error"); }
+    } catch { showSnackbar("Failed to update status.", "error"); }
   };
 
   const handleTogglePin = async (id, currentStatus, currentPinned) => {
     try {
       await api.put(`/admin/announcements/${id}`, { status: currentStatus, is_pinned: !currentPinned });
       fetchAnnouncements();
-    } catch (err) { showSnackbar("Failed to update pin status.", "error"); }
+    } catch { showSnackbar("Failed to update pin status.", "error"); }
   };
 
   const handleDelete = async (id) => {
@@ -217,7 +217,7 @@ export default function ManageAnnouncements() {
     try {
       await api.delete(`/admin/announcements/${id}`);
       fetchAnnouncements();
-    } catch (err) { showSnackbar("Failed to delete announcement.", "error"); }
+    } catch { showSnackbar("Failed to delete announcement.", "error"); }
   };
 
   const openRejectDialog = (announcement) => {
@@ -231,7 +231,7 @@ export default function ManageAnnouncements() {
       await api.put(`/admin/announcements/${id}`, { status: 'Published', is_pinned: 0 });
       fetchAnnouncements();
       showSnackbar("Announcement approved and published.", "success");
-    } catch (err) { showSnackbar("Failed to approve.", "error"); }
+    } catch { showSnackbar("Failed to approve.", "error"); }
   };
 
   const handleReject = async () => {
@@ -250,8 +250,8 @@ export default function ManageAnnouncements() {
   if (loading) return <Box sx={{ display: 'flex', justifyContent: 'center', mt: 20 }}><CircularProgress /></Box>;
 
   return (
-    <Box sx={{ maxWidth: 1200, mx: 'auto', p: 3, animation: 'fadeIn 0.5s' }}>
-      <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 4 }}>
+    <Box sx={{ maxWidth: 1200, mx: 'auto', p: {xs:0,sm:2}, minWidth:0, animation: 'fadeIn 0.5s' }}>
+      <Box sx={{ display: 'flex', flexDirection:{xs:'column',sm:'row'}, gap:2, justifyContent:'space-between', alignItems:{xs:'stretch',sm:'center'}, mb:4 }}>
         <Box>
           <Typography variant="h4" fontWeight="bold" sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
             <CampaignIcon fontSize="large" color="primary" /> 
@@ -276,7 +276,7 @@ export default function ManageAnnouncements() {
                 <Box>
                   <Typography variant="subtitle2" fontWeight="700">{item.title}</Typography>
                   <Typography variant="caption" color="text.secondary">
-                    by {item.posted_by_name} &middot; {new Date(item.date_posted).toLocaleDateString()}
+                    by {item.posted_by_name} &middot; {new Date(item.date_posted).toLocaleDateString('en-PH', {timeZone:'Asia/Manila'})}
                   </Typography>
                 </Box>
                 <Stack direction="row" spacing={1}>
@@ -339,7 +339,7 @@ export default function ManageAnnouncements() {
                     </TableCell>
                     <TableCell>
                       <Typography variant="caption" color="text.secondary">
-                        {new Date(row.date_posted).toLocaleDateString()}
+                        {new Date(row.date_posted).toLocaleDateString('en-PH', {timeZone:'Asia/Manila'})}
                       </Typography>
                     </TableCell>
                     <TableCell>
@@ -435,7 +435,7 @@ export default function ManageAnnouncements() {
                   </Box>
 
                   <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
-                    By {row.posted_by_name || 'Unknown'} &middot; {new Date(row.date_posted).toLocaleDateString()}
+                    By {row.posted_by_name || 'Unknown'} &middot; {new Date(row.date_posted).toLocaleDateString('en-PH', {timeZone:'Asia/Manila'})}
                   </Typography>
 
                   <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1.5 }}>
@@ -613,7 +613,8 @@ export default function ManageAnnouncements() {
                 <MenuItem value="Residents">Residents Only</MenuItem>
                 <MenuItem value="Officials">Officials Only</MenuItem>
               </TextField>
-              <TextField type="date" label="Expiry Date" InputLabelProps={{ shrink: true }}
+              <TextField type="datetime-local" label="Visibility starts (PH time)" InputLabelProps={{ shrink: true }} value={formData.date_posted} onChange={(e)=>setFormData({...formData,date_posted:e.target.value})} size="small" fullWidth helperText="Leave blank to start immediately." />
+              <TextField type="datetime-local" label="Visibility ends (PH time)" InputLabelProps={{ shrink: true }}
                 value={formData.expiry_date}
                 onChange={(e) => setFormData({...formData, expiry_date: e.target.value})} size="small"
                 helperText="Optional auto-hide" />
@@ -625,7 +626,7 @@ export default function ManageAnnouncements() {
               <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1 }}>
                 {formData.is_pinned && <Chip label="PRIORITY" size="small" sx={{ bgcolor: '#fef3c7', color: '#92400e', fontWeight: '800', height: 20, fontSize: '0.6rem' }} />}
                 <Chip label={formData.target_audience} size="small" variant="outlined" sx={{ height: 20, fontSize: '0.6rem' }} />
-                {!['Captain', 'Secretary'].includes(userRole) && formData.status === 'Pending Approval' && (
+                {!['Super Admin','Captain', 'Secretary'].includes(userRole) && formData.status === 'Pending Approval' && (
                   <Chip label="Awaiting Approval" size="small" color="info" sx={{ height: 20, fontSize: '0.6rem' }} />
                 )}
               </Box>

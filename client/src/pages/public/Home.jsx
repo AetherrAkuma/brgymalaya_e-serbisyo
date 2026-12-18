@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { 
   Box, Container, Typography, Grid, Card, CardContent, CardMedia, 
-  Button, Chip, IconButton, Stack, Paper, Dialog, DialogContent, Avatar, Divider
+  Button, Chip, IconButton, Stack, Paper, Dialog, DialogContent, Avatar, Divider, Alert
 } from '@mui/material';
 import { useNavigate } from 'react-router-dom';
 
@@ -23,7 +23,9 @@ import PeopleIcon from '@mui/icons-material/People';
 import TaskAltIcon from '@mui/icons-material/TaskAlt';
 import SecurityIcon from '@mui/icons-material/Security';
 
-import api from '../../utils/axios';
+import { useFeatures } from '../../context/features';
+import api, {resolveAssetUrl} from '../../utils/axios';
+import {pollPublic} from '../../utils/pollPublic';
 
 const officialsData = [
   { 
@@ -72,8 +74,10 @@ const officialsData = [
 
 export default function Home() {
   const navigate = useNavigate();
+  const {isEnabled,settings={}}=useFeatures();
   const [announcements, setAnnouncements] = useState([]);
   const [services, setServices] = useState([]);
+  const [publicError,setPublicError]=useState(false);
   const [selectedOfficial, setSelectedOfficial] = useState(null);
   
   // Announcement Slide State
@@ -81,10 +85,10 @@ export default function Home() {
 
   // Live Weather & Air Quality State
   const [weatherData, setWeatherData] = useState({
-    temp: 31,
-    condition: 'Sunny',
-    aqi: 42,
-    heatIndex: 36
+    temp: null,
+    condition: 'Unavailable',
+    aqi: null,
+    heatIndex: null
   });
 
   useEffect(() => {
@@ -106,7 +110,7 @@ export default function Home() {
           else if (code >= 95) condition = 'Thunderstorm';
           else condition = 'Cloudy';
 
-          let aqi = 42;
+          let aqi = null;
           try {
             const aqiRes = await fetch('https://air-quality-api.open-meteo.com/v1/air-quality?latitude=14.6760&longitude=121.0437&current=us_aqi');
             const aqiData = await aqiRes.json();
@@ -129,33 +133,25 @@ export default function Home() {
       }
     };
 
-    const fetchPublicData = async () => {
-      try {
-        const [newsRes, docsRes] = await Promise.all([
-          api.get('/public/announcements'),
-          api.get('/public/document-types')
-        ]);
-
-        const parsedNews = (newsRes.data.data || []).map(news => {
-          const rawContent = news.content_body || '';
-          const parts = rawContent.split('|||LINK|||');
-          return {
-            ...news,
-            display_text: parts[0] ? parts[0].trim() : '',
-            external_link: parts[1] ? parts[1].trim() : ''
-          };
+    let active=true;
+    const fetchPublicData=async()=>{
+      const [news,docs]=await Promise.allSettled([api.get('/public/announcements'),api.get('/public/document-types')]);
+      if(!active)return;
+      if(news.status==='fulfilled'){
+        const liveNews=(news.value.data.data||[]).filter(n=>n.status==='Published').map(n=>{
+          const parts=(n.content_body||'').split('|||LINK|||');
+          return {...n,display_text:parts[0]?.trim()||'',external_link:parts[1]?.trim()||''};
         });
-
-        const liveNews = parsedNews.filter(n => n.status === 'Published');
-        setAnnouncements(liveNews);
-        setServices(docsRes.data.data || []);
-      } catch (error) {
-        console.error("Error fetching public data:", error);
+        setAnnouncements(liveNews);setActiveSlide(prev=>Math.min(prev,Math.max(0,liveNews.length-1)));
       }
+      if(docs.status==='fulfilled')setServices(docs.value.data.data||[]);
+      const failed=news.status==='rejected'||docs.status==='rejected';
+      setPublicError(failed);
+      if(failed)throw new Error('Public information temporarily unavailable');
     };
-
     fetchWeather();
-    fetchPublicData();
+    const stop=pollPublic(fetchPublicData);
+    return()=>{active=false;stop();};
   }, []);
 
   // Manual Slide Controls (Replaces Auto-Play)
@@ -170,12 +166,12 @@ export default function Home() {
   const resolveImageUrl = (imgPath) => {
     if (!imgPath) return null;
     if (imgPath.startsWith('http://') || imgPath.startsWith('https://')) return imgPath;
-    const base = (import.meta.env.VITE_API_BASE_URL || 'http://localhost:3000/api/v1').replace('/api/v1', '');
-    return `${base}${imgPath}`;
+    return resolveAssetUrl(imgPath);
   };
 
   return (
     <Box sx={{ bgcolor: '#f8fafc', minHeight: '100vh', overflowX: 'hidden' }}>
+      {publicError&&<Alert severity='warning' role='status'>Some barangay services are temporarily unavailable. Reconnecting automatically.</Alert>}
       
       {/* =========================================
           CONTAINER 1: HERO SECTION & REAL-TIME WIDGETS
@@ -190,18 +186,18 @@ export default function Home() {
           {/* Real-time Community Indicators (QC-Style Widgets) */}
           <Grid container spacing={2} sx={{ mb: { xs: 4, md: 6 }, justifyContent: 'center' }}>
             {[
-              { icon: <WbSunnyIcon sx={{ color: '#fbbf24' }} />, label: 'Weather', value: `${weatherData.temp}°C ${weatherData.condition}`, desc: 'Quezon City, PH' },
+              { icon: <WbSunnyIcon sx={{ color: '#fbbf24' }} />, label: 'Weather', value: weatherData.temp==null?"Unavailable":`${weatherData.temp}°C ${weatherData.condition}`, desc: 'Quezon City, PH' },
               { 
                 icon: <AirIcon sx={{ color: weatherData.aqi <= 50 ? '#34d399' : weatherData.aqi <= 100 ? '#facc15' : '#f87171' }} />, 
                 label: 'Air Quality', 
-                value: `${weatherData.aqi} AQI`, 
-                desc: weatherData.aqi <= 50 ? 'Good / Healthy' : weatherData.aqi <= 100 ? 'Moderate' : 'Unhealthy' 
+                value: weatherData.aqi==null?"Unavailable":`${weatherData.aqi} AQI`,
+                desc: weatherData.aqi==null?"No live reading":weatherData.aqi <= 50 ? 'Good / Healthy' : weatherData.aqi <= 100 ? 'Moderate' : 'Unhealthy'
               },
               { 
                 icon: <ThermostatIcon sx={{ color: weatherData.heatIndex < 38 ? '#facc15' : '#f87171' }} />, 
                 label: 'Heat Index', 
-                value: `${weatherData.heatIndex}°C`, 
-                desc: weatherData.heatIndex < 27 ? 'Comfortable' : weatherData.heatIndex < 33 ? 'Caution' : weatherData.heatIndex < 40 ? 'Extreme Caution' : 'Danger' 
+                value: weatherData.heatIndex==null?"Unavailable":`${weatherData.heatIndex}°C`,
+                desc: weatherData.heatIndex==null?"No live reading":weatherData.heatIndex < 27 ? 'Comfortable' : weatherData.heatIndex < 33 ? 'Caution' : weatherData.heatIndex < 40 ? 'Extreme Caution' : 'Danger'
               },
               { icon: <PhoneInTalkIcon sx={{ color: '#60a5fa' }} />, label: 'Emergency Hotline', value: 'Dial 122', desc: '24/7 Response Desk' },
             ].map((widget, idx) => (
@@ -296,7 +292,7 @@ export default function Home() {
             </Box>
             {announcements.length > 0 ? (
               <Box component="span" sx={{ color: '#cbd5e1' }}>
-                {announcements[0].title} – {new Date(announcements[0].date_posted).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' })}
+                {announcements[0].title} – {new Date(announcements[0].date_posted).toLocaleDateString('en-US', { timeZone:'Asia/Manila', month: 'long', day: 'numeric', year: 'numeric' })}
               </Box>
             ) : (
               <Box component="span" sx={{ color: '#cbd5e1' }}>
@@ -337,7 +333,7 @@ export default function Home() {
           {announcements.length === 0 ? (
             <Paper elevation={0} sx={{ p: 6, textAlign: 'center', border: '1px solid #e2e8f0', bgcolor: 'white', borderRadius: 3 }}>
               <CampaignOutlinedIcon sx={{ fontSize: 48, color: '#cbd5e1', mb: 1.5 }} />
-              <Typography color="text.secondary" fontWeight="bold">No active announcements at this time.</Typography>
+              <Typography color="text.secondary" fontWeight="bold">{publicError?'Announcements temporarily unavailable. Retrying automatically.':'No active announcements at this time.'}</Typography>
             </Paper>
           ) : (
             <Paper elevation={0} sx={{ 
@@ -371,7 +367,7 @@ export default function Home() {
                       <Box sx={{ mb: 1.5, display: 'flex', alignItems: 'center', gap: 1 }}>
                         {news.is_pinned === 1 && <Chip label="Priority" size="small" sx={{ bgcolor: '#fee2e2', color: '#991b1b', fontWeight: 'bold', borderRadius: 1 }} />}
                         <Typography variant="caption" color="text.secondary" fontWeight="bold">
-                          POSTED: {new Date(news.date_posted).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' })}
+                          POSTED: {new Date(news.date_posted).toLocaleDateString('en-US', { timeZone:'Asia/Manila', month: 'long', day: 'numeric', year: 'numeric' })}
                         </Typography>
                       </Box>
                       
@@ -482,7 +478,7 @@ export default function Home() {
             {services.length === 0 && (
                <Grid item xs={12}>
                  <Paper elevation={0} sx={{ p: 4, textAlign: 'center', border: '1px dashed #cbd5e1', bgcolor: 'transparent' }}>
-                   <Typography color="text.secondary">Loading available services...</Typography>
+                   <Typography color="text.secondary">{publicError?'Services temporarily unavailable.':'No services available yet.'}</Typography>
                  </Paper>
                </Grid>
             )}
@@ -547,7 +543,7 @@ export default function Home() {
               <Stack direction="row" spacing={2} alignItems="center" sx={{ mb: 2 }}>
                 <AccountBalanceIcon sx={{ fontSize: 32, color: '#3b82f6' }} />
                 <Typography variant="h6" fontWeight="bold" color="white">
-                  Barangay Malaya
+                  {settings.barangay_name||'Barangay Malaya'}
                 </Typography>
               </Stack>
               <Typography variant="body2" sx={{ lineHeight: 1.6, mb: 3 }}>
@@ -556,9 +552,11 @@ export default function Home() {
               <Stack direction="row" spacing={1} alignItems="center">
                 <EmailIcon sx={{ fontSize: 16, color: '#3b82f6' }} />
                 <Typography variant="caption" color="#cbd5e1">
-                  support@barangaymalaya.gov.ph
+                  {settings.contact_email||'support@barangaymalaya.gov.ph'}
                 </Typography>
               </Stack>
+              {settings.contact_number&&<Typography variant="body2" color="#cbd5e1">Contact: {settings.contact_number}</Typography>}
+              {settings.barangay_address&&<Typography variant="body2" color="#cbd5e1">{settings.barangay_address}</Typography>}
             </Grid>
             
             <Grid item xs={12} sm={6} md={3}>
@@ -567,7 +565,7 @@ export default function Home() {
               </Typography>
               <Stack spacing={1}>
                 <Typography variant="caption" sx={{ cursor: 'pointer', '&:hover': { color: 'white' } }} onClick={() => navigate('/login')}>E-Serbisyo Portal</Typography>
-                <Typography variant="caption" sx={{ cursor: 'pointer', '&:hover': { color: 'white' } }} onClick={() => navigate('/register')}>Register Resident Account</Typography>
+                {isEnabled('resident_registration_enabled') && <Typography variant="caption" sx={{ cursor: 'pointer', '&:hover': { color: 'white' } }} onClick={() => navigate('/register')}>Register Resident Account</Typography>}
                 <Typography variant="caption" sx={{ cursor: 'pointer', '&:hover': { color: 'white' } }} onClick={() => navigate('/verify')}>Document Verification</Typography>
               </Stack>
             </Grid>

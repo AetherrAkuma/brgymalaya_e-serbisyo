@@ -5,6 +5,7 @@ import {
   DialogContent, DialogActions, Grid, Divider, Stack, TextField, InputAdornment, Tooltip, IconButton, useTheme,
   Card
 } from '@mui/material';
+import {formatPhilippineTime} from '../../utils/philippineTime';
 
 // Icons for a professional civic look
 import VisibilityIcon from '@mui/icons-material/Visibility';
@@ -41,6 +42,8 @@ export default function RequestsQueue() {
   
   // Data & Preview States
   const [extraFiles, setExtraFiles] = useState([]);
+  const [history,setHistory]=useState(null);
+  const [historyError,setHistoryError]=useState('');
   const [previewUrl, setPreviewUrl] = useState(null);
   const [previewType, setPreviewType] = useState(null);
   const [rejectionReason, setRejectionReason] = useState('');
@@ -90,6 +93,8 @@ export default function RequestsQueue() {
   const handleOpenReview = async (req) => {
     setSelectedReq(req);
     setReviewModalOpen(true);
+    setHistory(null);setHistoryError('');setExtraFiles([]);
+    api.get(`/admin/requests/${req.request_id}/history`).then(r=>setHistory(r.data.data)).catch(()=>setHistoryError('Could not load history. Close and reopen the request to retry.'));
     try {
       const res = await api.get(`/admin/request-files/${req.reference_no}`);
       setExtraFiles(res.data.files);
@@ -103,7 +108,7 @@ export default function RequestsQueue() {
       const response = await api.get(`/admin/view-file/${filename}`, { responseType: 'blob' });
       setPreviewUrl(URL.createObjectURL(response.data));
       setPreviewType(filename.toLowerCase().includes('.pdf') ? 'pdf' : 'image');
-    } catch (err) { showSnackbar("Access Denied: Could not decrypt sensitive document.", "error"); }
+    } catch { showSnackbar("Access Denied: Could not decrypt sensitive document.", "error"); }
   };
 
   const handleVerify = async (action) => {
@@ -165,7 +170,7 @@ export default function RequestsQueue() {
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
-    } catch (err) { 
+    } catch {
         showSnackbar("Print Error: Ensure the template and signature are vaulted in the Catalog.", "error"); 
     } finally { setProcessingAction(null); }
   };
@@ -462,8 +467,18 @@ export default function RequestsQueue() {
                     </Grid>
                 </Grid>
             </DialogContent>
-            <DialogActions sx={{ p: 3, bgcolor: '#f8fafc' }}>
+            <Box sx={{p:2,borderTop:'1px solid #e2e8f0'}}>
+              <Typography variant="h6" fontWeight={700}>Status history</Typography>
+              {historyError?<Typography color="error">{historyError}</Typography>:!history?<Typography role="status">Loading history…</Typography>:<Stack spacing={1}>
+                <Typography variant="body2">Filed: {formatPhilippineTime(history.request.date_requested)}</Typography>
+                {history.events.filter(e=>['STATUS_CHANGE','DOCUMENT_REVOKED','DOCUMENT_PRINTED'].includes(e.action_type)).map(e=><Paper variant="outlined" key={e.log_id} sx={{p:1.5}}><Typography fontWeight={700}>{e.old_value?.status?`${e.old_value.status} → `:''}{e.new_value?.status||e.action_type.replaceAll('_',' ')}</Typography><Typography variant="body2">{formatPhilippineTime(e.timestamp)} · {e.official_name||e.user_type} (ID {e.user_id})</Typography>{(e.new_value?.reason||e.new_value?.rejection_reason)&&<Typography variant="body2">Reason: {e.new_value.reason||e.new_value.rejection_reason}</Typography>}</Paper>)}
+                {history.request.rejection_reason&&<Typography color="error">Reason: {history.request.rejection_reason}</Typography>}
+              </Stack>}
+            </Box>
+            <DialogActions sx={{ p: 3, bgcolor: '#f8fafc',flexWrap:'wrap',gap:1 }}>
                 <Button onClick={handleCloseAll} color="inherit" sx={{ fontWeight: 'bold' }}>Close Window</Button>
+                {['Issued','Ready for Pickup'].includes(selectedReq.request_status)&&isSecretaryOrAdmin&&<Button onClick={()=>handlePrintPDF(selectedReq.request_id,selectedReq.reference_no)}>Reprint original</Button>}
+                {userRole==='Super Admin'&&selectedReq.request_status==='Issued'&&<Button color="error" onClick={async()=>{const reason=window.prompt('Enter the reason for revoking this document:');if(!reason?.trim())return;try{await api.put(`/admin/requests/${selectedReq.request_id}/revoke`,{reason});showSnackbar('Document revoked.','success');handleCloseAll();fetchRequests();}catch(e){showSnackbar(e.response?.data?.error||'Unable to revoke document.','error');}}}>Revoke</Button>}
                 {selectedReq.request_status === 'Pending' && isSecretaryOrAdmin && (
                     <>
                         <Button color="error" startIcon={processingAction === 'verify' ? <CircularProgress size={18} color="inherit" /> : <HighlightOffIcon />} onClick={() => setRejectDialogOpen(true)} disabled={!!processingAction} className={processingAction === 'verify' ? 'btn-loading' : ''} sx={{ fontWeight: 'bold' }}>Reject</Button>

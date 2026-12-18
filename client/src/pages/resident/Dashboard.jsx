@@ -18,9 +18,11 @@ import ReceiptLongOutlinedIcon from '@mui/icons-material/ReceiptLongOutlined';
 import RocketLaunchIcon from '@mui/icons-material/RocketLaunch';
 
 import api from '../../utils/axios';
+import { useFeatures } from '../../context/features';
 
 export default function ResidentDashboard() {
   const navigate = useNavigate();
+  const {isEnabled}=useFeatures();
   const [loading, setLoading] = useState(true);
   const [announcements, setAnnouncements] = useState([]);
   const [documents, setDocuments] = useState([]);
@@ -77,7 +79,7 @@ export default function ResidentDashboard() {
   const resolveImageUrl = (imgPath) => {
     if (!imgPath) return null;
     if (imgPath.startsWith('http://') || imgPath.startsWith('https://')) return imgPath;
-    const base = (import.meta.env.VITE_API_BASE_URL || 'http://localhost:3000/api/v1').replace('/api/v1', '');
+    const base = (import.meta.env.VITE_API_BASE_URL || '/api/v1').replace('/api/v1', '');
     return `${base}${imgPath}`;
   };
 
@@ -140,6 +142,7 @@ export default function ResidentDashboard() {
                       variant="contained" size="large"
                       startIcon={<AddCircleIcon />}
                       onClick={() => navigate('/resident/wizard')}
+                       style={{display:isEnabled('document_requests_enabled')?undefined:'none'}}
                       sx={{ bgcolor: 'rgba(255,255,255,0.2)', backdropFilter: 'blur(4px)', fontWeight: 'bold', borderRadius: 2, textTransform: 'none', alignSelf: 'flex-start', '&:hover': { bgcolor: 'rgba(255,255,255,0.3)' } }}
                     >
                       New Request
@@ -280,7 +283,7 @@ export default function ResidentDashboard() {
                           <Chip label="PRIORITY" size="small" sx={{ height: 18, fontSize: '0.6rem', bgcolor: '#fee2e2', color: '#991b1b', fontWeight: '800' }} />
                         ) : (
                           <Typography variant="caption" color="text.secondary" fontWeight="600" sx={{ fontSize: '0.65rem' }}>
-                            {new Date(news.date_posted).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}
+                            {new Date(news.date_posted).toLocaleDateString('en-US', { timeZone:'Asia/Manila', month: 'short', day: 'numeric' })}
                           </Typography>
                         )}
                       </Box>
@@ -324,7 +327,7 @@ export default function ResidentDashboard() {
               <Box sx={{ mb: 2, display: 'flex', alignItems: 'center', gap: 1 }}>
                 {selectedAdvisory.is_pinned === 1 && <Chip label="Priority" size="small" sx={{ bgcolor: '#fee2e2', color: '#991b1b', fontWeight: 'bold', borderRadius: 1 }} />}
                 <Typography variant="caption" color="text.secondary" fontWeight="bold">
-                  POSTED: {new Date(selectedAdvisory.date_posted).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' })}
+                  POSTED: {new Date(selectedAdvisory.date_posted).toLocaleDateString('en-US', { timeZone:'Asia/Manila', month: 'long', day: 'numeric', year: 'numeric' })}
                 </Typography>
               </Box>
               <Typography variant="h4" fontWeight="900" color="#0f172a" sx={{ lineHeight: 1.2, mb: 3 }}>

@@ -9,7 +9,7 @@ const QRCode = require('qrcode');
  * @param {Object} layout - Layout configuration from database (JSON)
  * @param {Buffer} templateBuffer - Decrypted template background buffer
  */
-async function generateBarangayPDF(data, sigBuffer, qrHash, layout, templateBuffer = null) {
+async function generateBarangayPDF(data, sigBuffer, qrHash, layout, templateBuffer = null, {strict=false}={}) {
     let pdfDoc;
     let page;
 
@@ -51,6 +51,7 @@ async function generateBarangayPDF(data, sigBuffer, qrHash, layout, templateBuff
                 page.drawImage(bgImage, { x: 0, y: 0, width: width, height: height });
             }
         } catch (e) {
+            if(strict)throw e;
             console.error("Template processing failed, using blank page:", e.message);
             pdfDoc = await PDFDocument.create();
             page = pdfDoc.addPage([A4_WIDTH, A4_HEIGHT]);
@@ -85,6 +86,15 @@ async function generateBarangayPDF(data, sigBuffer, qrHash, layout, templateBuff
     page.drawText(purposeText, {
         x: purposePos.x, y: purposePos.y - 11, size: 11, font, maxWidth: 450, lineHeight: 15
     });
+    if(strict){
+        const address=getPos('address',70,245);
+        page.drawText(`Address: ${data.address_street}`,{x:address.x,y:address.y-11,size:11,font,maxWidth:450,lineHeight:14});
+        const date=getPos('date',70,270);
+        page.drawText(`Approved: ${new Date(data.approved_date).toLocaleDateString('en-PH',{timeZone:'Asia/Manila',year:'numeric',month:'long',day:'numeric'})}`,{x:date.x,y:date.y-10,size:10,font});
+        const info=getPos('settings',160,760);
+        const contact=[data.settings?.barangay_name,data.settings?.contact_number,data.settings?.contact_email].filter(Boolean).join(' | ');
+        if(contact)page.drawText(contact,{x:info.x,y:info.y-9,size:9,font,maxWidth:450,lineHeight:12});
+    }
 
     // 4. Digital Signature
     if (sigBuffer) {
@@ -93,7 +103,7 @@ async function generateBarangayPDF(data, sigBuffer, qrHash, layout, templateBuff
             const sigImg = await pdfDoc.embedPng(sigBuffer);
             // pdf-lib's y is bottom-left for images. Subtract image height to align top-left
             page.drawImage(sigImg, { x: sigPos.x, y: sigPos.y - 70, width: 150, height: 70 });
-        } catch (e) {}
+        } catch (e) {if(strict)throw e;}
     }
 
     // 5. Verification QR
@@ -105,7 +115,7 @@ async function generateBarangayPDF(data, sigBuffer, qrHash, layout, templateBuff
         const qrDataUrl = await QRCode.toDataURL(qrUrl);
         const qrImg = await pdfDoc.embedPng(qrDataUrl);
         page.drawImage(qrImg, { x: qrPos.x, y: qrPos.y - 90, width: 90, height: 90 });
-    } catch (e) {}
+    } catch (e) {if(strict)throw e;}
 
     const refPos = getPos('reference', 50, 800);
     page.drawText(`VERIFICATION REF: ${data.reference_no}`, { x: refPos.x, y: refPos.y - 7, size: 7, font });

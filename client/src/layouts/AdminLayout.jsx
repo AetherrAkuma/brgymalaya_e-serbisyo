@@ -53,6 +53,7 @@ export default function AdminLayout() {
           path: '/admin/dashboard', 
           visible: true 
         },
+        { text: 'Analytics and Reports', icon: <DashboardIcon />, path: '/admin/analytics', visible: true },
         { 
           text: 'Master Queue', 
           icon: <AssignmentIcon />, 
@@ -104,7 +105,7 @@ export default function AdminLayout() {
           text: 'Barangay Staff', 
           icon: <GroupsIcon />, 
           path: '/admin/officials', 
-          visible: ['Super Admin', 'Captain'].includes(userRole) 
+          visible: userRole === 'Super Admin'
         },
       ]
     },
@@ -115,19 +116,19 @@ export default function AdminLayout() {
           text: 'Forensic Logs', 
           icon: <HistoryIcon />, 
           path: '/admin/audit', 
-          visible: ['Super Admin', 'Captain'].includes(userRole) 
+          visible: userRole === 'Super Admin'
         },
         { 
           text: 'Database Backups', 
           icon: <BackupIcon />, 
           path: '/admin/backups', 
-          visible: ['Super Admin', 'Captain'].includes(userRole) 
+          visible: userRole === 'Super Admin'
         },
         { 
           text: 'System Settings', 
           icon: <AdminPanelSettingsIcon />, 
           path: '/admin/settings', 
-          visible: ['Super Admin', 'Captain'].includes(userRole) 
+          visible: userRole === 'Super Admin'
         },
       ]
     },
@@ -238,7 +239,7 @@ export default function AdminLayout() {
   );
 
   return (
-    <Box sx={{ display: 'flex', minHeight: '100vh', bgcolor: '#f8fafc' }}>
+    <Box sx={{ display: 'flex', minHeight: '100vh', width:'100%', minWidth:0, bgcolor: '#f8fafc' }}>
       <ForcePasswordChange />
       <AppBar 
         position="fixed" elevation={0}
@@ -253,29 +254,29 @@ export default function AdminLayout() {
         }}
       >
         <Toolbar sx={{ minHeight: { xs: 52, sm: 64 } }}>
-          <IconButton color="inherit" edge="start" onClick={handleDrawerToggle} sx={{ mr: 1.5 }}><MenuIcon /></IconButton>
+          <IconButton color="inherit" edge="start" aria-label="Open navigation menu" aria-expanded={mobileOpen} onClick={handleDrawerToggle} sx={{ mr: 1.5 }}><MenuIcon /></IconButton>
           <Typography variant="h6" noWrap fontWeight="900" sx={{ letterSpacing: '-0.02em', fontSize: { xs: '1.1rem', sm: '1.25rem' } }}>Admin Portal</Typography>
         </Toolbar>
       </AppBar>
 
-      <Box component="nav" sx={{ width: { md: drawerWidth }, flexShrink: { md: 0 } }}>
+      <Box component="nav" aria-label="Administration navigation" sx={{ width:{xs:0,md:drawerWidth}, flexShrink:0 }}>
         <Drawer
-          variant="temporary" open={mobileOpen} onClose={handleDrawerToggle}
+          variant="temporary" open={mobileOpen} onClose={()=>setMobileOpen(false)}
           ModalProps={{ keepMounted: true }}
-          sx={{ display: { xs: 'block', md: 'none' }, '& .MuiDrawer-paper': { boxSizing: 'border-box', width: drawerWidth, border: 'none' } }}
+          sx={{ display: { xs: 'block', md: 'none' }, '& .MuiDrawer-paper': { boxSizing: 'border-box', width: drawerWidth, maxWidth:'85vw', border: 'none' } }}
         >
           {drawerContent}
         </Drawer>
         <Drawer
           variant="permanent"
-          sx={{ display: { xs: 'none', md: 'block' }, '& .MuiDrawer-paper': { boxSizing: 'border-box', width: drawerWidth, border: 'none' } }}
+          sx={{ display: { xs: 'none', md: 'block' }, '& .MuiDrawer-paper': { boxSizing: 'border-box', width: drawerWidth, maxWidth:'85vw', border: 'none' } }}
           open
         >
           {drawerContent}
         </Drawer>
       </Box>
 
-      <Box component="main" sx={{ flexGrow: 1, p: { xs: 2, md: 4 }, width: { md: `calc(100% - ${drawerWidth}px)` }, mt: { xs: 7, md: 0 } }}>
+      <Box component="main" sx={{ flex:'1 1 0', minWidth:0, maxWidth:{xs:'100%',md:'calc(100% - 260px)'}, p:{xs:2,md:4}, mt:{xs:7,sm:8,md:0}, '& .MuiTableContainer-root':{maxWidth:'100%',overflowX:'auto'}, '& .MuiGrid-root':{minWidth:0} }}>
         <Outlet /> 
       </Box>
     </Box>

@@ -37,8 +37,7 @@ const formatDateTime = (dateString) => {
   if (!dateString) return 'N/A';
   const date = new Date(dateString);
   if (isNaN(date.getTime())) return 'N/A';
-  return date.toLocaleDateString(undefined, { 
-    month: 'long', 
+  return date.toLocaleDateString(undefined, { timeZone:'Asia/Manila', month: 'long',
     day: 'numeric', 
     year: 'numeric',
     hour: '2-digit',
@@ -144,7 +143,7 @@ export default function VerifyQR() {
             stopCamera();
             verifyDocumentHash(parsedHash);
           },
-          (errorMessage) => {
+          () => {
             // Silent error callback, runs continually during scanning
           }
         );

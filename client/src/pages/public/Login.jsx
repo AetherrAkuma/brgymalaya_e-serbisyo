@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import api from '../../utils/axios'; 
+import api from '../../utils/axios';
+import { useFeatures } from '../../context/features';
 import { 
   Box, Grid, Typography, TextField, Button, Link, InputAdornment, 
   IconButton, Alert, MenuItem, Stack, Paper, Divider, CircularProgress
@@ -13,6 +14,7 @@ import HowToRegIcon from '@mui/icons-material/HowToReg';
 
 export default function Login() {
   const navigate = useNavigate();
+  const {isEnabled}=useFeatures();
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -238,6 +240,8 @@ export default function Login() {
                 fullWidth 
                 variant="outlined" 
                 onClick={() => navigate('/register')}
+                disabled={!isEnabled('resident_registration_enabled')}
+                style={{display:isEnabled('resident_registration_enabled')?undefined:'none'}}
                 sx={{ borderRadius: 2, textTransform: 'none', fontWeight: 'bold', py: 1 }}
             >
               Create Resident Account

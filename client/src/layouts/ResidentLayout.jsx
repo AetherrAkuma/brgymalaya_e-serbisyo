@@ -41,6 +41,7 @@ export default function ResidentLayout() {
   const menuItems = [
     { text: 'Dashboard', icon: <DashboardIcon />, path: '/resident/dashboard' },
     { text: 'My Requests', icon: <FolderIcon />, path: '/resident/requests' },
+    { text: 'Notifications', icon: <NotificationsIcon />, path: '/resident/notifications' },
     { text: 'Verify Document', icon: <QrCodeIcon />, path: '/resident/verify' },
     { text: 'My Profile', icon: <PersonIcon />, path: '/resident/profile' },
   ];

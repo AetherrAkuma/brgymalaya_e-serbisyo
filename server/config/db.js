@@ -1,42 +1,21 @@
 const mysql = require('mysql2/promise');
-require('dotenv').config();
+const { dbHost, dbPort } = require('./env');
 
 // Create the connection pool (DAL Layer Pattern)
 const pool = mysql.createPool({
-    host: process.env.DB_HOST || 'localhost',
-    user: process.env.DB_USER || 'root',
+    host: dbHost,
+    port: dbPort,
+    user: process.env.DB_USER,
     password: process.env.DB_PASSWORD || '',
     database: process.env.DB_NAME || 'eserbisyo_db',
     waitForConnections: true,
     connectionLimit: 10,
-    queueLimit: 0,
-    multipleStatements: true // Required to run the schema.sql file
+    queueLimit: 100,
+    connectTimeout: 5000,
+    timezone: '+08:00',
+    multipleStatements: false
 });
-
-let isDbConnected = false;
-let firstCheck = true;
-
-async function checkConnection() {
-    try {
-        const connection = await pool.getConnection();
-        connection.release();
-        if (!isDbConnected) {
-            console.log('✅ Connected to MariaDB/MySQL securely.');
-            isDbConnected = true;
-        }
-    } catch (err) {
-        if (isDbConnected || firstCheck) {
-            console.error(`❌ Database connection failed/offline: ${err.message}. Retrying...`);
-            isDbConnected = false;
-        }
-    } finally {
-        firstCheck = false;
-        // Ping every 10 seconds (respecting resource usage and rate limits)
-        setTimeout(checkConnection, 10000);
-    }
-}
-
-// Start continuous background checking
-checkConnection();
+// DATETIME values and NOW() use Philippine time, irrespective of host timezone.
+pool.pool.on('connection', connection => connection.query("SET SESSION time_zone = '+08:00'"));
 
 module.exports = pool;

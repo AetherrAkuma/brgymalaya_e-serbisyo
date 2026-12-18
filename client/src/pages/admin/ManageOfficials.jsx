@@ -25,6 +25,7 @@ export default function ManageOfficials() {
   const [loading, setLoading] = useState(true);
   const [modalOpen, setModalOpen] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [editingId,setEditingId]=useState(null);
   
   // State for the Registration Form - Maps to tbl_barangayofficials
   const [formData, setFormData] = useState({
@@ -58,17 +59,20 @@ export default function ManageOfficials() {
     setIsSubmitting(true);
     try {
       // Connects to POST /api/v1/admin/officials
-      await api.post('/admin/officials', formData);
+      if(editingId)await api.put(`/admin/officials/${editingId}`,formData);
+      else await api.post('/admin/officials', formData);
       setModalOpen(false);
       setFormData({ official_id: '', full_name: '', email_official: '', username: '', password: '', role: 'Secretary' });
       fetchOfficials();
-      showSnackbar("Official account created successfully.", "success");
+      showSnackbar(editingId?"Official details updated.":"Official account created successfully.", "success");
+      setEditingId(null);
     } catch (err) {
       showSnackbar(err.response?.data?.error || "Failed to create account.", "error");
     } finally {
       setIsSubmitting(false);
     }
   };
+  const openEdit=o=>{setEditingId(o.user_id);setFormData({official_id:o.official_id,full_name:o.full_name,email_official:o.email_official,username:o.username,password:'',role:o.role});setModalOpen(true);};
 
   const handleToggleStatus = async (id, currentStatus) => {
     const nextStatus = currentStatus === 'Active' ? 'Inactive' : 'Active';
@@ -76,7 +80,7 @@ export default function ManageOfficials() {
       // Connects to PUT /api/v1/admin/officials/:id/status
       await api.put(`/admin/officials/${id}/status`, { account_status: nextStatus });
       fetchOfficials();
-    } catch (err) {
+    } catch {
       showSnackbar("Failed to update status. Check permissions.", "error");
     }
   };
@@ -102,7 +106,7 @@ export default function ManageOfficials() {
   );
 
   return (
-    <Box sx={{ p: 3, maxWidth: 1400, mx: 'auto', animation: 'fadeIn 0.6s' }}>
+    <Box sx={{ p:{xs:0,sm:2},minWidth:0,maxWidth:1400, mx: 'auto', animation: 'fadeIn 0.6s' }}>
       
       {/* HEADER SECTION */}
       <Stack direction={{ xs: 'column', sm: 'row' }} justifyContent="space-between" alignItems={{ xs: 'flex-start', sm: 'center' }} spacing={2} sx={{ mb: 4 }}>
@@ -117,7 +121,7 @@ export default function ManageOfficials() {
         <Button 
           variant="contained" 
           startIcon={<PersonAddIcon />} 
-          onClick={() => setModalOpen(true)}
+          onClick={() => {setEditingId(null);setFormData({official_id:'',full_name:'',email_official:'',username:'',password:'',role:'Secretary'});setModalOpen(true);}}
           sx={{ borderRadius: '12px', fontWeight: 'bold', px: 3, py: 1.2, textTransform: 'none', boxShadow: '0 4px 12px rgba(59, 130, 246, 0.25)' }}
         >
           Authorize New Official
@@ -146,7 +150,7 @@ export default function ManageOfficials() {
                   </Stack>
                 </TableCell>
                 <TableCell>
-                  <Typography variant="body2" fontWeight="bold">{o.full_name}</Typography>
+                  <Typography variant="body2" fontWeight="bold">{o.full_name}</Typography><Button size="small" onClick={()=>openEdit(o)}>Edit details</Button>
                   <Stack direction="row" spacing={0.5} alignItems="center" sx={{ opacity: 0.7 }}>
                     <EmailIcon sx={{ fontSize: 12 }} />
                     <Typography variant="caption">{o.email_official}</Typography>
@@ -218,7 +222,7 @@ export default function ManageOfficials() {
                     <Typography variant="subtitle2" fontWeight="bold" color="primary.main" sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 0.5 }}>
                       <BadgeIcon fontSize="inherit" /> {o.official_id}
                     </Typography>
-                    <Typography variant="body1" fontWeight="bold">{o.full_name}</Typography>
+                    <Typography variant="body1" fontWeight="bold">{o.full_name}</Typography><Button size="small" onClick={()=>openEdit(o)}>Edit details</Button>
                     <Typography variant="caption" color="text.secondary" sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mt: 0.5 }}>
                       <EmailIcon sx={{ fontSize: 12 }} /> {o.email_official}
                     </Typography>
@@ -270,7 +274,7 @@ export default function ManageOfficials() {
 
       {/* REGISTRATION MODAL */}
       <Dialog open={modalOpen} onClose={() => setModalOpen(false)} fullWidth maxWidth="sm" disableRestoreFocus PaperProps={{ sx: { borderRadius: 4 } }}>
-        <DialogTitle sx={{ fontWeight: 'bold', bgcolor: '#f8fafc', py: 2.5 }}>Register Authorized Official</DialogTitle>
+        <DialogTitle sx={{ fontWeight: 'bold', bgcolor: '#f8fafc', py: 2.5 }}>{editingId?'Edit Official':'Register Authorized Official'}</DialogTitle>
         <DialogContent dividers sx={{ p: 4 }}>
           <Stack spacing={3} sx={{ mt: 1 }}>
             <TextField 
@@ -300,14 +304,15 @@ export default function ManageOfficials() {
                 <MenuItem value="Secretary">Secretary</MenuItem>
                 <MenuItem value="Treasurer">Treasurer</MenuItem>
                 <MenuItem value="Captain">Barangay Captain</MenuItem>
+                <MenuItem value="Super Admin">Super Admin</MenuItem>
                 <MenuItem value="Admin">Admin / Clerk</MenuItem>
               </TextField>
             </Stack>
-            <TextField 
+            {!editingId&&<TextField
               label="Temporary Password" type="password" fullWidth required
               helperText="The official will be required to update this upon first login."
               value={formData.password} onChange={(e) => setFormData({...formData, password: e.target.value})} 
-            />
+            />}
           </Stack>
         </DialogContent>
         <DialogActions sx={{ p: 3, bgcolor: '#f8fafc' }}>
@@ -315,12 +320,12 @@ export default function ManageOfficials() {
           <Button 
             variant="contained" 
             onClick={handleCreate} 
-            disabled={isSubmitting || !formData.official_id || !formData.username || !formData.password}
+            disabled={isSubmitting || !formData.official_id || !formData.username || (!editingId&&!formData.password)}
             startIcon={isSubmitting ? <CircularProgress size={20} color="inherit" /> : null}
             className={isSubmitting ? 'btn-loading' : ''}
             sx={{ fontWeight: 'bold', px: 4, borderRadius: '8px' }}
           >
-            {isSubmitting ? 'Provisioning Access...' : 'Register Official Account'}
+            {isSubmitting ? 'Saving...' : editingId?'Save Changes':'Register Official Account'}
           </Button>
         </DialogActions>
       </Dialog>

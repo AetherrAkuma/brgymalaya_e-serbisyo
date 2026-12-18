@@ -1,37 +1,21 @@
-# E-Serbisyo Deployment Guide
+# E-Serbisyo deployment
 
-## Mode 1: Local LAN (Offline) — Default
+## Existing named Cloudflare Tunnel
 
-Run on your local PC within the Barangay Hall network. No internet required.
+Use the existing tunnel in your Cloudflare account. The fixed public hostname is:
 
-**Double-click `start-system.bat`** → access at `http://localhost:5173`
+- https://eserbisyo.ragetech.dev
+- Origin: http://127.0.0.1:3000
 
-For other LAN devices, use `http://<server-ip>:5173`.
+Configure that published application route in Cloudflare. The React frontend, API, uploaded images and QR verification all share the same HTTPS hostname. No second hostname or tunnel is required.
 
----
+Run `start.bat`. It starts or reuses XAMPP MySQL on 127.0.0.1:3306, builds the frontend, and starts Express on port 3000.
 
-## Mode 2: Online Tunnel (Cloudflare Quick Tunnel)
+If your named tunnel already runs independently, leave `TUNNEL_NAME` blank in `deployment.env`. Otherwise set it to the existing tunnel name or UUID and optionally set `TUNNEL_CONFIG` to its configuration file. The launcher does not provision tunnels or configure DNS.
 
-Expose the system publicly for QR verification, demos, or remote access.
+## Local development and offline mode
 
-**Double-click `start-system.bat`** — it will:
-1. Start backend on port 3000
-2. Start a Cloudflare Quick Tunnel → gets a `https://*.trycloudflare.com` URL for the API
-3. Start frontend on port 5173 with the tunnel API URL pre-configured
-4. Start a Quick Tunnel for the frontend
-5. Display both public URLs
-
-### Manual Tunnel (Backend only)
-
-```powershell
-cd server
-npm run tunnel
-```
-
-This runs `cloudflared tunnel --url http://127.0.0.1:3000`.
-
----
-
-## Requirements
-
-Place `cloudflared.exe` in the project root folder (download from [github.com/cloudflare/cloudflared/releases](https://github.com/cloudflare/cloudflared/releases)).
+- `start.bat --local`: run production frontend and API on http://127.0.0.1:3000 without launching a tunnel.
+- `start.bat --dev`: run Vite at http://127.0.0.1:5173 and the API on port 3000; no tunnel launched.
+- For LAN access, use the local DNS and trusted HTTPS reverse proxy described in `MODERNIZATION.md` and `deployment/Caddyfile.example`.
+- Never expose MySQL port 3306 to the public internet.

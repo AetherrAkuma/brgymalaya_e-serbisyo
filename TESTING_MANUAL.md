@@ -1,21 +1,19 @@
 # E-Serbisyo Verification Test Guide
 
-Use this guide to test the newly integrated Email SMTP, QR Document Scanner, and Cloudflare Tunnel features yourself.
+Use this guide to test the newly integrated Brevo transactional email, QR Document Scanner, and Cloudflare Tunnel features yourself.
 
 ---
 
-## 🧪 Test 1: Email SMTP Verification
-This script tests your backend SMTP settings (Gmail App Passwords, Mailtrap, Resend, etc.) directly from your terminal.
+## Test 1: Brevo Email Verification
 
-1. Open a terminal in the `server` folder.
-2. Run the test script followed by a recipient email address:
-   ```bash
-   node test-smtp.js your-personal-email@example.com
-   ```
-3. Check the command output:
-   * If `EMAIL_SERVICE_ENABLED=true` and settings are correct, it will print `SUCCESS!` and send an email to your address.
-   * If `EMAIL_SERVICE_ENABLED=false`, it will log a simulated email to the console without sending.
-   * If there are authentication/connection issues, it will capture and print the error from Nodemailer.
+Configure Brevo using [README_BREVO.md](README_BREVO.md), then run:
+
+```bat
+npm --prefix server run email:check
+npm --prefix server run email:test -- your-email@example.com --confirm
+```
+
+The check sends nothing. The second command sends one message to your requested address. Check provider logs and your inbox. The application outbox is separately tested with mocked API responses.
 
 ---
 
@@ -39,8 +37,8 @@ This script inserts a dummy authentic document in your database and generates a 
 ## 🧪 Test 3: Online Tunnel Verification
 This test verifies that the system can be exposed over the internet via Cloudflare Tunnel (needed for remote QR verification).
 
-1. Run `start-system.bat` — it automatically starts two tunnels.
-2. Wait for the tunnel URLs to appear in the console (may take up to 90 seconds).
-3. Open the **Public App** URL on any device with internet — the frontend should load over HTTPS.
-4. Open the **Public API** URL — `/api/v1/health` should return a JSON health status.
-5. The tunnel URLs change each restart; the script handles this automatically.
+1. Configure the existing named Cloudflare Tunnel route: eserbisyo.ragetech.dev -> http://127.0.0.1:3000.
+2. Run start.bat and wait for both application readiness checks.
+3. Open https://eserbisyo.ragetech.dev on an internet-connected device.
+4. Check https://eserbisyo.ragetech.dev/api/v1/health.
+5. Confirm the same hostname remains after restarting the application.

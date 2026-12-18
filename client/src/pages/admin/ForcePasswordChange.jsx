@@ -59,10 +59,11 @@ export default function ForcePasswordChange() {
     setLoading(true);
     try {
       // FIX: This now hits your EXISTING Endpoint 43 in server.js perfectly!
-      await api.put('/admin/profile/password', { 
+      const passwordResponse = await api.put('/admin/profile/password', {
         current_password: passwords.current, 
         new_password: passwords.new 
       });
+      if(passwordResponse.data.token) localStorage.setItem('token',passwordResponse.data.token);
 
       showSnackbar("Password updated successfully. Your session is now secured.", "success");
       

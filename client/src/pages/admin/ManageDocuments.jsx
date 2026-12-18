@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect } from 'react';
 import {
   Box, Paper, Typography, Table, TableBody, TableCell, TableContainer,
   TableHead, TableRow, Chip, Button, Dialog, DialogTitle, DialogContent,
@@ -110,7 +110,7 @@ export default function ManageDocuments() {
       fetchDocuments();
       showSnackbar("Background template uploaded successfully.", "success");
       setTimeout(() => setTemplateModalOpen(false), 1500);
-    } catch (err) { showSnackbar("Template upload failed.", "error"); setUploadMsg({ type: 'error', text: 'Upload failed.' }); }
+    } catch { showSnackbar("Template upload failed.", "error"); setUploadMsg({ type: 'error', text: 'Upload failed.' }); }
     finally { setIsSubmitting(false); }
   };
 
@@ -125,7 +125,7 @@ export default function ManageDocuments() {
           delete config.body;
         }
       }
-    } catch (e) { }
+    } catch { /* Optional preview parsing failed. */ }
 
     setLayoutData({ ...DEFAULT_LAYOUT, ...config });
     setLayoutModalOpen(true);
@@ -135,7 +135,7 @@ export default function ManageDocuments() {
         // Fetch background for mapper
         const res = await api.get(`/admin/view-file/${doc.template_file}`, { responseType: 'blob' });
         setTemplatePreviewUrl(URL.createObjectURL(res.data));
-      } catch (err) { setTemplatePreviewUrl(null); }
+      } catch { setTemplatePreviewUrl(null); }
     }
   };
 
@@ -165,7 +165,7 @@ export default function ManageDocuments() {
       handleCloseLayout();
       fetchDocuments();
       showSnackbar("Layout mapping saved successfully.", "success");
-    } catch (err) { showSnackbar("Failed to save.", "error"); }
+    } catch { showSnackbar("Failed to save.", "error"); }
     finally { setIsSubmitting(false); }
   };
 
@@ -174,7 +174,7 @@ export default function ManageDocuments() {
       const res = await api.post(`/admin/document-types/${selectedDoc.doc_type_id}/test-pdf`, { layout_config: layoutData }, { responseType: 'blob' });
       const url = window.URL.createObjectURL(new Blob([res.data], { type: 'application/pdf' }));
       window.open(url, '_blank');
-    } catch (err) { showSnackbar("Failed to generate test PDF. Ensure the template is uploaded.", "error"); }
+    } catch { showSnackbar("Failed to generate test PDF. Ensure the template is uploaded.", "error"); }
   };
 
   const handleTestPrintRow = async (row) => {
@@ -182,12 +182,12 @@ export default function ManageDocuments() {
       // row.layout_config might be a string from db or parsed depending on interceptor, server handles both
       let config = row.layout_config;
       if (typeof config === 'string') {
-        try { config = JSON.parse(config); } catch (e) { config = {}; }
+        try { config = JSON.parse(config); } catch { config = {}; }
       }
       const res = await api.post(`/admin/document-types/${row.doc_type_id}/test-pdf`, { layout_config: config }, { responseType: 'blob' });
       const url = window.URL.createObjectURL(new Blob([res.data], { type: 'application/pdf' }));
       window.open(url, '_blank');
-    } catch (err) { showSnackbar("Failed to generate test PDF. Ensure the template is uploaded.", "error"); }
+    } catch { showSnackbar("Failed to generate test PDF. Ensure the template is uploaded.", "error"); }
   };
 
   if (loading) return <Box sx={{ mt: 10, textAlign: 'center' }}><CircularProgress /></Box>;

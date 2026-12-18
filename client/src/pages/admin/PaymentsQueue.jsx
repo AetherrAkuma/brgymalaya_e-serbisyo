@@ -87,7 +87,7 @@ export default function PaymentsQueue() {
       const response = await api.get(`/admin/view-file/${filename}`, { responseType: 'blob' });
       setPreviewUrl(URL.createObjectURL(response.data));
       setPreviewType(filename.toLowerCase().includes('.pdf') ? 'pdf' : 'image');
-    } catch (err) { showSnackbar("Could not decrypt file for viewing.", "error"); }
+    } catch { showSnackbar("Could not decrypt file for viewing.", "error"); }
   };
 
   // --- ACTION HANDLERS ---
@@ -163,7 +163,7 @@ export default function PaymentsQueue() {
       document.body.appendChild(link);
       link.click();
       link.parentNode.removeChild(link);
-    } catch (err) { 
+    } catch {
       showSnackbar("Failed to generate PDF. Make sure the document template and Captain's signature are configured.", "error"); 
     } finally { 
       setProcessingAction(null); 
@@ -392,7 +392,7 @@ export default function PaymentsQueue() {
             </DialogTitle>
             <DialogContent dividers sx={{ p: 0 }}>
               <Grid container sx={{ height: { xs: 'auto', md: '70vh' } }}>
-                <Grid item xs={12} md={4} sx={{ p: 3, borderRight: { xs: 'none', md: '1px solid #ddd' }, borderBottom: { xs: '1px solid #ddd', md: 'none' }, overflowY: { xs: 'visible', md: 'auto' } }}>
+                <Grid size={{xs:12,md:4}} sx={{ p: 3, borderRight: { xs: 'none', md: '1px solid #ddd' }, borderBottom: { xs: '1px solid #ddd', md: 'none' }, overflowY: { xs: 'visible', md: 'auto' } }}>
                   
                   <Typography variant="subtitle2" color="text.secondary">RESIDENT PROFILE</Typography>
                   <Typography variant="h6" fontWeight="bold">{selectedReq.first_name} {selectedReq.last_name}</Typography>
@@ -423,7 +423,7 @@ export default function PaymentsQueue() {
                   </Stack>
                 </Grid>
 
-                <Grid item xs={12} md={8} sx={{ bgcolor: '#2c3e50', display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: { xs: '300px', md: 'auto' }, p: 2 }}>
+                <Grid size={{xs:12,md:8}} sx={{ bgcolor: '#2c3e50', display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: { xs: '300px', md: 'auto' }, p: 2 }}>
                   {!previewUrl ? <Typography color="#95a5a6">Select a document to preview</Typography> : 
                    previewType === 'image' ? <img src={previewUrl} style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }} alt="Preview" /> : 
                    <iframe src={previewUrl} width="100%" height="100%" style={{ border: 'none' }} title="PDF Preview" />}

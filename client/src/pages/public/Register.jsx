@@ -90,12 +90,13 @@ export default function Register() {
           formData.date_of_birth !== '' &&
           formData.civil_status !== ''
         );
-      case 3:
+      case 3: {
         const phPhoneRegex = /^(09|\+639)\d{9}$/;
         return (
           phPhoneRegex.test(formData.contact_number.replace(/\s+/g, '')) &&
           formData.address_street.trim() !== ''
         );
+      }
       case 4:
         return idProofFile !== null;
       case 5:
@@ -523,7 +524,7 @@ export default function Register() {
 
         <Grid item xs={4}><Typography variant="body2" color="text.secondary">Birth Date</Typography></Grid>
         <Grid item xs={8}>
-          <Typography variant="body2" fontWeight="bold">{new Date(formData.date_of_birth).toLocaleDateString()}</Typography>
+          <Typography variant="body2" fontWeight="bold">{new Date(formData.date_of_birth).toLocaleDateString('en-PH', {timeZone:'Asia/Manila'})}</Typography>
         </Grid>
 
         <Grid item xs={4}><Typography variant="body2" color="text.secondary">Status / Mobile</Typography></Grid>

@@ -1,6 +1,6 @@
 # E-Serbisyo Barangay System: Integration & Customization Documentation
 
-This document provides complete instructions for developers and administrators to manage, customize, test, and deploy the E-Serbisyo system's new core integrations: **Nodemailer SMTP Service**, **Dynamic QR Document Scanner**, **Scheduled Database & File Backups**, and **Multipart ID Verification Registration**.
+This document provides complete instructions for developers and administrators to manage, customize, test, and deploy the E-Serbisyo system's new core integrations: **Brevo Transactional Email Service**, **Dynamic QR Document Scanner**, **Scheduled Database & File Backups**, and **Multipart ID Verification Registration**.
 
 ---
 
@@ -19,7 +19,7 @@ This document provides complete instructions for developers and administrators t
 
 | Feature | Description | File References |
 | :--- | :--- | :--- |
-| **Email SMTP Service** | Sends real-time HTML notifications for account status changes, document payments, processing status, and claims. Falls back to console printing when disabled. | [emailSender.js](file:///c:/Users/reyma/Desktop/Development/Barangay%20System/server/utils/emailSender.js) |
+| **Brevo Email Service** | Sends real-time HTML notifications for account status changes, document payments, processing status, and claims. Uses encrypted XAMPP outbox; no delivery when disabled. | [emailSender.js](file:///c:/Users/reyma/Desktop/Development/Barangay%20System/server/utils/emailSender.js) |
 | **QR Code Verification** | Implements a public scanner page on `/verify/:hash?` utilizing webcam, local file uploading, or manual search to verify document hashes dynamically. | [VerifyQR.jsx](file:///c:/Users/reyma/Desktop/Development/Barangay%20System/client/src/pages/public/VerifyQR.jsx) |
 | **Backup & Restore** | Generates database dumps and compresses them with encrypted `uploads/` files in ZIP archives. Restores tables query-by-query and decompresses archives. | [backupRestore.js](file:///c:/Users/reyma/Desktop/Development/Barangay%20System/server/utils/backupRestore.js) |
 | **Automated Backups** | Executes a daily background cron job at midnight to backup the system and rotates/cleans up backups, retaining only the last 7 files. | [server.js:L2090](file:///c:/Users/reyma/Desktop/Development/Barangay%20System/server/server.js#L2090) |
@@ -29,42 +29,16 @@ This document provides complete instructions for developers and administrators t
 
 ## 🔑 Default Credentials & Test Accounts
 
-### 1. Default Super Admin
-Run `POST /api/v1/setup/superadmin` (can be triggered from **[test-api.html](file:///c:/Users/reyma/Desktop/Development/Barangay%20System/test-api.html)**) to seed:
-* **Username**: `superadmin`
-* **Password**: `SuperAdmin123`
-* **Role**: `Captain` (Full access to Backup Console & System Settings)
-
-### 2. QR Verification Tester
-Run `POST /api/v1/test/qr-seed` (can be triggered from **[test-api.html](file:///c:/Users/reyma/Desktop/Development/Barangay%20System/test-api.html)**) to seed:
-* **Email**: `test-verifier@malaya.gov.ph`
-* **Password**: `dummypasswordhash`
-* **Document Ref No**: `REQ-TEST-VERIFY-xxxx`
-* **Document Verification Hash**: `verify_test_cryptographic_hash_999`
-* **Document Status**: `Issued`
+### Existing accounts and recovery
+Use the existing XAMPP accounts. The public setup and QR seeding endpoints have been removed. To list accounts, open a terminal in server and run node scripts/accounts.js list. To recover an individual active account, use node scripts/accounts.js reset official <username> --confirm or node scripts/accounts.js reset resident <email> --confirm. A randomly generated temporary password will be printed locally. No account is created or promoted.
 
 ---
 
 ## ⚙️ Environment Configuration & Setup
 
 ### 1. Backend Environment Variables
-Update the [server/.env](file:///c:/Users/reyma/Desktop/Development/Barangay%20System/server/.env) file to configure SMTP transport and verification URLs:
 
-```env
-# Email SMTP Settings (For Nodemailer)
-EMAIL_SERVICE_ENABLED=true
-SMTP_HOST=smtp.gmail.com
-SMTP_PORT=587
-SMTP_USER=eserbisyobaranggaymalaya@gmail.com
-SMTP_PASS=dqylnftfnywultoj
-SMTP_FROM="E-Serbisyo Barangay Malaya" <eserbisyobaranggaymalaya@gmail.com>
-
-# QR Code Verification Settings (Appended to stamped PDF QR codes)
-VERIFICATION_BASE_URL=http://localhost:5173/verify
-```
-
-> [!NOTE]
-> **Gmail SMTP Setup**: The `SMTP_PASS` must be a **16-character Google App Password** (not your regular account password). Ensure **2-Step Verification** is enabled on the account before generating it.
+Configure transactional email through the private ignored `server/.env.brevo.local` file as described in [Brevo setup](README_BREVO.md). Keep the API key out of Git-tracked files. QR verification URL remains `https://eserbisyo.ragetech.dev/verify`.
 
 ### 2. Frontend Environment Variables
 Update the [client/.env](file:///c:/Users/reyma/Desktop/Development/Barangay%20System/client/.env) file to connect the client to the API:
@@ -79,12 +53,9 @@ VITE_API_BASE_URL=http://localhost:3000/api/v1
 
 Use the developer testing dashboard **[test-api.html](file:///c:/Users/reyma/Desktop/Development/Barangay%20System/test-api.html)** for verification:
 
-### 1. Verification Test: SMTP Email
-1. Open [test-api.html](file:///c:/Users/reyma/Desktop/Development/Barangay%20System/test-api.html) in your browser.
-2. Scroll to the **Custom Integration Tests** section at the bottom.
-3. Input your email address in the **Email SMTP Tester** field.
-4. Click **Send Test Email**.
-5. Check the result window. It will display a success response, and a test message will land in your inbox.
+### 1. Verification Test: Brevo Email
+
+Use `npm --prefix server run email:check` for local configuration validation, then `npm --prefix server run email:test -- your-email@example.com --confirm` for one explicit test message. Confirm delivery in the inbox and Brevo logs. See [Brevo setup](README_BREVO.md).
 
 ### 2. Verification Test: QR Scanner
 1. Open [test-api.html](file:///c:/Users/reyma/Desktop/Development/Barangay%20System/test-api.html).
@@ -95,7 +66,7 @@ Use the developer testing dashboard **[test-api.html](file:///c:/Users/reyma/Des
 6. Confirm that the scanner parses the file and immediately displays the green **"DOCUMENT VERIFIED AUTHENTIC"** badge with owner *Maria Dela Cruz*.
 
 ### 3. Verification Test: Database Backups
-1. Log in to the portal as Captain (`superadmin` / `SuperAdmin123`).
+1. Log in using an existing authorized account.
 2. Go to **Database Backups** on the left menu drawer.
 3. Click **Create New Backup**. You will see it added to the backups list.
 4. Click **Download** to verify download streams, or click **Restore** to test the system synchronization.
@@ -181,22 +152,13 @@ The system runs locally within the Barangay Hall LAN over HTTP. No internet, dom
 | **Backend API** | 3000 | `http://localhost:3000` or `http://<server-ip>:3000` |
 | **Frontend Portal** | 5173 | `http://localhost:5173` or `http://<server-ip>:5173` |
 
-Run: double-click **`start-system.bat`** at the project root.
+Run: double-click **`start.bat`** at the project root.
 
 > `localhost` is considered a secure context by browsers — camera/QR scanning works on the server machine even over HTTP.
 
 ### Mode B: Online Tunnel (Future) — Cloudflare
 
-The system is exposed over the internet using **Cloudflare Quick Tunnel** — no domain or account required.
-
-Double-click **`start-system.bat`** — it will:
-1. Start the backend (port 3000)
-2. Start a Cloudflare Quick Tunnel for the backend → detects the `*.trycloudflare.com` URL
-3. Start the frontend (port 5173) with the backend tunnel URL pre-configured
-4. Start a Cloudflare Quick Tunnel for the frontend
-5. Display both public URLs
-
-The tunnel URLs change each restart — the script handles this automatically.
+The system uses the existing named Cloudflare Tunnel at **https://eserbisyo.ragetech.dev**, routing to http://127.0.0.1:3000. Run start.bat, and configure the published application route in your Cloudflare account. See README_CLOUDFLARE_TUNNEL.md for the current deployment instructions.
 
 ---
 
@@ -251,7 +213,7 @@ For LAN devices, use the server's local IP address (e.g., `http://192.168.1.100:
 
 ### 🚀 Step 3: Starting the System
 
-Double-click **`start-system.bat`** at the project root. This will:
+Double-click **`start.bat`** at the project root. This will:
 1. Start the backend (port 3000)
 2. Start the Vite frontend (port 5173)
 3. Display health status and access URLs
@@ -280,8 +242,3 @@ To ensure all devices on the Barangay network automatically query your Technitiu
 | :--- | :--- | :--- |
 | **Local LAN** | `http://localhost:3000/api/v1` | `http://localhost:5173/verify` |
 | **Online Tunnel** | Auto-injected by `start-system.ps1` | Auto-updated by `start-system.ps1` |
-
-
-
-
-

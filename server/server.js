@@ -1,4 +1,5 @@
-require('dotenv').config();
+const { validateEnvironment, port: PORT, publicBase } = require('./config/env');
+validateEnvironment();
 const express = require('express');
 const cors = require('cors');
 const fs = require('fs');
@@ -12,15 +13,17 @@ const { hashPassword, encryptData, decryptData } = require('./utils/crypto');
 const { generateToken, verifyJWT, roleGuard } = require('./middleware/auth');
 const { sqlSanitizer } = require('./middleware/sanitizer');
 // Phase 1.4 File Handling
-const { encryptAndSaveFile, decryptFileBuffer } = require('./utils/fileCrypto');
-const { upload, uploadAnnouncement } = require('./middleware/upload');
+const { encryptAndSaveFile, decryptFileBuffer, listSupportFiles, readFileDate, deleteStoredFile, mime, safeId } = require('./utils/fileCrypto');
+const { upload, uploadAnnouncement, validateFiles, verifyFileType } = require('./middleware/upload');
 // Phase 7 PDF Engine
 const { generateBarangayPDF } = require('./utils/pdfGenerator');
 // Phase 8 Audit Logger
 const { logAction, logLogin, logStatusChange, logDocumentPrint, logPayment } = require('./utils/auditLogger');
-const { sendEmail } = require('./utils/emailSender');
+const { sendEmail,processOutbox,emailReady } = require('./utils/emailSender');
+const { validEmail,emailConfiguration } = require('./utils/brevo');
 const {
     generalLimiter,
+    publicReadLimiter,
     authLimiter,
     registerLimiter,
     passwordResetLimiter,
@@ -29,16 +32,45 @@ const {
     adminLimiter
 } = require('./middleware/rateLimiter');
 
+const { featureEnabled } = require('./middleware/featureToggle');
+const { paymentHandler } = require('./services/paymentController');
+const { announcementWindow, localDateTime, dateRange, documentFields, residentFields } = require('./services/requirements');
+const {createResident,ResidentError,residentLock}=require('./services/residents');
+const {auditedMutation}=require('./services/auditedMutation');
+const { ensureDocument, DocumentError } = require('./services/documentSnapshot');
+const {createRequest,RequestError}=require('./services/requestSubmission');
+const { transition } = require('./services/requestHistory');
+const liveUpdates=require('./services/liveUpdates');
 const app = express();
-const PORT = process.env.PORT || 5000;
+let maintenance=false, inFlight=0,backgroundJobs=0;
+app.use((req,res,next)=>{
+    if(maintenance)return res.status(503).json({error:'System maintenance is in progress. Please try again shortly.'});
+    if(req.path==='/api/v1/public/events')return next();
+    if(['POST','PUT','DELETE'].includes(req.method)&&/^\/api\/v1\/admin\/(settings|announcements|document-types)(\/|$)/.test(req.path))res.once('finish',()=>{if(res.statusCode<300)liveUpdates.publish();});
+    inFlight++;let done=false;const finish=()=>{if(!done){done=true;inFlight--;}};
+    res.once('finish',finish);res.once('close',finish);next();
+});
+
 
 // CORS Configuration - Allow all origins for development/testing
 app.use(cors({
-    origin: '*',
+    origin: (origin, callback) => callback(null, !origin || [publicBase, 'http://localhost:5173','http://127.0.0.1:5173','http://localhost:'+PORT,'http://127.0.0.1:'+PORT].includes(origin)),
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization']
 }));
-app.use(express.json());
+app.disable('x-powered-by');
+app.set('trust proxy', process.env.TRUST_PROXY === 'true' ? 'loopback' : false);
+app.use((req,res,next) => {
+    const publicHost=new URL(publicBase).hostname;
+    if(req.hostname===publicHost&&!req.secure)return res.redirect(308,publicBase+req.originalUrl);
+    if(req.secure)res.setHeader('Strict-Transport-Security','max-age=31536000');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options','DENY');
+    res.setHeader('Referrer-Policy','no-referrer');
+    if(req.path.startsWith('/api/')) res.setHeader('Cache-Control','no-store');
+    next();
+});
+app.use(express.json({limit:'1mb'}));
 
 // Safety Net Middleware for JSON Parsing Errors
 app.use((err, req, res, next) => {
@@ -50,22 +82,22 @@ app.use((err, req, res, next) => {
     next();
 });
 
-app.use(generalLimiter);
-app.use(sqlSanitizer);
+app.use('/api/v1', generalLimiter);
+app.use(['/api/v1/public/announcements','/api/v1/public/settings','/api/v1/public/document-types'],publicReadLimiter);
+// Parameterized queries preserve legitimate input; validate fields at their endpoints.
 
 // Public static route: serve announcement images without auth (they are public content)
-app.use('/uploads/announcements', express.static(path.join(__dirname, 'uploads', 'announcements')));
-
-// Helper: safely delete a local announcement image file
-function deleteAnnouncementImage(imagePath) {
-    if (!imagePath) return;
-    // Only handle local paths managed by us — not external URLs
-    if (imagePath.startsWith('http://') || imagePath.startsWith('https://')) return;
+app.get('/uploads/announcements/:filename', async (req,res) => {
     try {
-        const filename = path.basename(imagePath);
-        const filePath = path.join(__dirname, 'uploads', 'announcements', filename);
-        if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
-    } catch (_) { /* non-critical */ }
+        const id = safeId(req.params.filename);
+        const [rows] = await db.execute("SELECT announcement_id FROM tbl_Announcements WHERE image_path = ? AND status = 'Published' AND target_audience = 'All' AND date_posted <= NOW() AND (expiry_date IS NULL OR expiry_date > NOW())", ['/uploads/announcements/' + id]);
+        if (!rows.length) return res.sendStatus(404);
+        res.type(mime(id)).set('Cache-Control','no-cache').send(await decryptFileBuffer(id,true));
+    } catch { res.sendStatus(404); }
+});
+async function deleteAnnouncementImage(imagePath) {
+    if (!imagePath?.startsWith('/uploads/announcements/')) return;
+    await deleteStoredFile(path.posix.basename(imagePath),true).catch(()=>{});
 }
 
 // Prefix rate limiters for administrative API groups
@@ -75,171 +107,18 @@ app.use('/api/v1/payments', verifyJWT, adminLimiter);
 // ==========================================
 // PHASE 1.1: DATABASE ENDPOINTS
 // ==========================================
-app.post('/api/v1/setup/database', registerLimiter, async (req, res) => {
-    try {
-        const sqlPath = path.join(__dirname, 'schema.sql');
-        const sqlQuery = fs.readFileSync(sqlPath, 'utf8');
-        await db.query(sqlQuery);
-        const [tables] = await db.query('SHOW TABLES');
-        res.status(200).json({ status: 'success', tablesCreated: tables.map(t => Object.values(t)[0]) });
-    } catch (error) {
-        res.status(500).json({ status: 'error', message: error.message });
-    }
-});
-
 app.get('/api/v1/health', (req, res) => {
     res.status(200).json({ status: 'OK', uptime: process.uptime(), timestamp: new Date() });
 });
 
-app.get('/api/v1/health/db', async (req, res) => {
+app.get('/api/v1/health/db', async(req,res) => {
+    try { await db.query('SELECT 1'); await db.query('SELECT file_id FROM tbl_StoredFiles LIMIT 0'); res.json({status:'success'}); }
+    catch {res.status(503).json({status:'unavailable'});}
+});
+
+app.get('/api/v1/files/:filename', verifyJWT, roleGuard(['Admin', 'Captain', 'Secretary', 'Treasurer']), fileUploadLimiter, async (req, res) => {
     try {
-        const [tables] = await db.query('SHOW TABLES');
-        res.status(200).json({ status: 'success', tableCount: tables.length, tables: tables.map(t => Object.values(t)[0]) });
-    } catch (error) {
-        res.status(500).json({ status: 'error', message: error.message });
-    }
-});
-
-// ==========================================
-// PHASE 1.2 & 1.3: CRYPTO & AUTH TESTING
-// ==========================================
-app.post('/api/v1/test/crypto', registerLimiter, (req, res) => {
-    try {
-        const { password, sensitive_data } = req.body;
-        res.status(200).json({
-            sha256: hashPassword(password),
-            aes256: { encrypted: encryptData(sensitive_data), decrypted: decryptData(encryptData(sensitive_data)) }
-        });
-    } catch (error) {
-        res.status(500).json({ error: error.message });
-    }
-});
-
-app.post('/api/v1/test/generate-token', registerLimiter, (req, res) => {
-    const { id, role, username } = req.body;
-    res.status(200).json({ token: generateToken({ id, role, username }) });
-});
-
-app.get('/api/v1/test/super-admin-only', verifyJWT, roleGuard(['Captain']), (req, res) => {
-    res.status(200).json({ message: 'Welcome Captain!', user: req.user });
-});
-
-// Developer SMTP Test Endpoint
-app.post('/api/v1/test/send-email', registerLimiter, async (req, res) => {
-    try {
-        const { to } = req.body;
-        if (!to) return res.status(400).json({ error: 'Recipient email "to" is required.' });
-
-        const emailSubject = "E-Serbisyo Test API SMTP Connection Check";
-        const emailHtml = `<h3>Congratulations!</h3><p>Your SMTP configurations are correct. This test email was successfully triggered via the E-Serbisyo API test page.</p>`;
-        
-        const result = await sendEmail(to, emailSubject, emailHtml);
-        if (result.success) {
-            res.status(200).json({ status: 'success', message: 'Test email successfully dispatched.', detail: result });
-        } else {
-            res.status(500).json({ status: 'error', error: result.error });
-        }
-    } catch (error) {
-        res.status(500).json({ status: 'error', message: error.message });
-    }
-});
-
-// Developer QR Verification Seed Endpoint
-app.post('/api/v1/test/qr-seed', registerLimiter, async (req, res) => {
-    try {
-        const QRCode = require('qrcode');
-        const testHash = "verify_test_cryptographic_hash_999";
-        const verificationBase = process.env.VERIFICATION_BASE_URL || 'http://localhost:5173/verify';
-        const verificationUrl = `${verificationBase}/${testHash}`;
-
-        // 1. Create a dummy resident in database if not exists
-        const [existingResident] = await db.query("SELECT resident_id FROM tbl_Residents WHERE email_address = 'test-verifier@malaya.gov.ph'");
-        let residentId;
-        if (existingResident.length > 0) {
-            residentId = existingResident[0].resident_id;
-        } else {
-            const [res] = await db.query(
-                `INSERT INTO tbl_Residents (first_name, last_name, date_of_birth, civil_status, address_street, email_address, contact_number, password_hash, account_status)
-                 VALUES ('Maria', 'Dela Cruz', '1995-05-15', 'Single', 'Blk 5 Lot 2 Barangay Malaya', 'test-verifier@malaya.gov.ph', '09171234567', 'dummypasswordhash', 'Active')`
-            );
-            residentId = res.insertId;
-        }
-
-        // 2. Create a dummy document type if not exists
-        const [existingDocType] = await db.query("SELECT doc_type_id FROM tbl_DocumentTypes WHERE type_name = 'Test Barangay Clearance'");
-        let docTypeId;
-        if (existingDocType.length > 0) {
-            docTypeId = existingDocType[0].doc_type_id;
-        } else {
-            const [officials] = await db.query("SELECT user_id FROM tbl_BarangayOfficials LIMIT 1");
-            const officialId = officials.length > 0 ? officials[0].user_id : null;
-            
-            const [res] = await db.query(
-                `INSERT INTO tbl_DocumentTypes (type_name, description, base_fee, requirements, validity_days, is_available, updated_by)
-                 VALUES ('Test Barangay Clearance', 'Verification test document', 50.00, 'Valid ID', 180, 1, ?)`
-            , [officialId]);
-            docTypeId = res.insertId;
-        }
-
-        // 3. Upsert a dummy request linked to this hash with 'Issued' status
-        await db.query("DELETE FROM tbl_Requests WHERE qr_code_string = ?", [testHash]);
-        const refNo = `REQ-TEST-VERIFY-${Date.now().toString().slice(-4)}`;
-        await db.query(
-            `INSERT INTO tbl_Requests (resident_id, doc_type_id, reference_no, purpose, request_status, qr_code_string, pickup_date)
-             VALUES (?, ?, ?, 'Verification Test Purposes', 'Issued', ?, NOW())`
-        , [residentId, docTypeId, refNo, testHash]);
-
-        // 4. Generate the QR code image file at the project root folder
-        const qrImgPath = path.join(__dirname, '..', 'test-qr.png');
-        await QRCode.toFile(qrImgPath, verificationUrl, {
-            width: 300,
-            margin: 2
-        });
-
-        res.status(200).json({
-            status: 'success',
-            message: 'QR Verification test record seeded successfully and test-qr.png generated.',
-            details: {
-                reference: refNo,
-                hash: testHash,
-                url: verificationUrl,
-                path: qrImgPath
-            }
-        });
-    } catch (error) {
-        res.status(500).json({ status: 'error', message: error.message });
-    }
-});
-
-// ==========================================
-// PHASE 1.4: SECURE FILE HANDLING
-// ==========================================
-app.post('/api/v1/files/upload', fileUploadLimiter, express.raw({ type: ['image/jpeg', 'image/png', 'application/pdf', 'application/octet-stream'], limit: '5mb' }), (req, res) => {
-    try {
-        if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
-            return res.status(400).json({ error: 'No file uploaded. Ensure you are sending raw binary data and the correct Content-Type.' });
-        }
-
-        const contentType = req.headers['content-type'] || 'application/octet-stream';
-        let fileExtension = '.bin';
-        if (contentType.includes('image/jpeg')) fileExtension = '.jpg';
-        else if (contentType.includes('image/png')) fileExtension = '.png';
-        else if (contentType.includes('application/pdf')) fileExtension = '.pdf';
-
-        const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
-        const savedFilename = `secure_${uniqueSuffix}${fileExtension}.enc`;
-
-        encryptAndSaveFile(req.body, savedFilename);
-
-        res.status(200).json({ status: 'success', filename: savedFilename, original_type: contentType });
-    } catch (error) {
-        res.status(500).json({ status: 'error', message: error.message });
-    }
-});
-
-app.get('/api/v1/files/:filename', verifyJWT, roleGuard(['Admin', 'Captain', 'Secretary', 'Treasurer']), fileUploadLimiter, (req, res) => {
-    try {
-        const decryptedBuffer = decryptFileBuffer(req.params.filename);
+        const decryptedBuffer = await decryptFileBuffer(req.params.filename);
         let mimeType = 'application/octet-stream';
         if (req.params.filename.includes('.png')) mimeType = 'image/png';
         else if (req.params.filename.includes('.jpg') || req.params.filename.includes('.jpeg')) mimeType = 'image/jpeg';
@@ -256,72 +135,20 @@ app.get('/api/v1/files/:filename', verifyJWT, roleGuard(['Admin', 'Captain', 'Se
 // PHASE 2: IDENTITY & ACCOUNT MANAGEMENT
 // ==========================================
 
-app.post('/api/v1/auth/resident/register', registerLimiter, upload.single('id_proof_image'), async (req, res) => {
-    try {
-        const {
-            first_name, middle_name, last_name, date_of_birth,
-            civil_status, address_street, email_address, contact_number, password
-        } = req.body;
-
-        if (!first_name || !last_name || !date_of_birth || !civil_status || !address_street || !email_address || !contact_number || !password) {
-            return res.status(400).json({ error: 'All required fields must be provided.' });
-        }
-
-        // Check for uploaded ID proof
-        if (!req.file || !req.file.buffer) {
-            return res.status(400).json({ error: 'Official ID proof image is required.' });
-        }
-
-        const [existing] = await db.query('SELECT resident_id FROM tbl_Residents WHERE email_address = ?', [email_address]);
-
-        if (existing && existing.length > 0) {
-            return res.status(400).json({ status: 'error', message: 'Email address is already registered.' });
-        }
-
-        // Process ID proof file
-        const idFile = req.file;
-        let ext = '.bin';
-        if (idFile.mimetype === 'image/jpeg') ext = '.jpg';
-        else if (idFile.mimetype === 'image/png') ext = '.png';
-        else if (idFile.mimetype === 'application/pdf') ext = '.pdf';
-
-        const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
-        const savedFilename = `idproof_reg_${uniqueSuffix}${ext}.enc`;
-
-        // Encrypt and save to the vault
-        encryptAndSaveFile(idFile.buffer, savedFilename);
-
-        const hashedPassword = hashPassword(password);
-        const encryptedContact = encryptData(contact_number);
-
-        const insertQuery = `
-            INSERT INTO tbl_Residents 
-            (first_name, middle_name, last_name, date_of_birth, civil_status, address_street, email_address, contact_number, password_hash, id_proof_image, account_status)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending')
-        `;
-
-        const [result] = await db.query(insertQuery, [
-            first_name, middle_name || null, last_name, date_of_birth,
-            civil_status, address_street, email_address, encryptedContact, hashedPassword, savedFilename
-        ]);
-
-        res.status(201).json({
-            status: 'success',
-            message: 'Resident registered successfully. Your account is pending approval from Barangay Officials.',
-            resident_id: result.insertId
-        });
-
-    } catch (error) {
-        res.status(500).json({ status: 'error', message: error.message });
-    }
+app.post('/api/v1/auth/resident/register', registerLimiter, featureEnabled('resident_registration_enabled'), upload.single('id_proof_image'), validateFiles, async (req,res)=>{
+    try{
+        if(!req.file?.buffer)return res.status(400).json({error:'Official ID proof is required.'});
+        const result=await createResident(req.body,{file:req.file,ip:req.ip});
+        res.status(201).json({status:'success',message:'Resident registered. Await barangay verification.',...result});
+    }catch(e){res.status(e instanceof ResidentError?e.status:500).json({error:e instanceof ResidentError?e.message:'Unable to register. Verify your details and retry.'});}
 });
-
 // Endpoint: Unified Login (Handles both Officials and Residents)
 app.post('/api/v1/auth/login', authLimiter, async (req, res) => {
     try {
         const { email_or_username, password } = req.body;
 
-        if (!email_or_username || !password) {
+        if (typeof email_or_username !== 'string' || typeof password !== 'string' || !email_or_username.trim() || !password || email_or_username.length>255 || password.length>512) {
+            await logAction({user_id:0,user_type:'System',table_affected:'auth',action_type:'LOGIN_FAILED',ip_address:req.ip});
             return res.status(400).json({ status: 'error', message: 'Credentials are required.' });
         }
 
@@ -337,12 +164,14 @@ app.post('/api/v1/auth/login', authLimiter, async (req, res) => {
             const official = officials[0];
 
             if (official.account_status !== 'Active') {
+                await logAction({user_id:official.user_id,user_type:'Official',table_affected:'auth',action_type:'LOGIN_DENIED',ip_address:req.ip});
                 return res.status(403).json({ status: 'error', message: `Account is ${official.account_status}.` });
             }
 
             await db.query('UPDATE tbl_BarangayOfficials SET last_login = NOW() WHERE user_id = ?', [official.user_id]);
 
-            const token = generateToken({ id: official.user_id, role: official.role, username: official.username });
+            const token = generateToken({ id: official.user_id, role: official.role, passwordHash: hashedPassword });
+            await logLogin(official.user_id, 'Official', req.ip);
 
             // [Inference] The frontend uses 'mustChange' to trigger the security modal.
             return res.status(200).json({
@@ -369,6 +198,7 @@ app.post('/api/v1/auth/login', authLimiter, async (req, res) => {
             const resident = residents[0];
 
             if (resident.account_status !== 'Active') {
+                await logAction({user_id:resident.resident_id,user_type:'Resident',table_affected:'auth',action_type:'LOGIN_DENIED',ip_address:req.ip});
                 // For blocked accounts: fetch rejection reason from Audit Logs (no schema column needed)
                 let rejectionReason = null;
                 if (resident.account_status === 'Blocked') {
@@ -402,7 +232,8 @@ app.post('/api/v1/auth/login', authLimiter, async (req, res) => {
             }
 
             // Generate Token
-            const token = generateToken({ id: resident.resident_id, role: 'Resident', email: resident.email_address });
+            const token = generateToken({ id: resident.resident_id, role: 'Resident', passwordHash: hashedPassword });
+            await logLogin(resident.resident_id, 'Resident', req.ip);
 
             return res.status(200).json({
                 status: 'success',
@@ -417,6 +248,7 @@ app.post('/api/v1/auth/login', authLimiter, async (req, res) => {
         // ---------------------------------------------------------
         // 3. NO MATCH FOUND IN EITHER TABLE
         // ---------------------------------------------------------
+        await logAction({user_id:0,user_type:'System',table_affected:'auth',action_type:'LOGIN_FAILED',ip_address:req.ip});
         return res.status(401).json({ status: 'error', message: 'Invalid credentials. Please check your username/email and password.' });
 
     } catch (error) {
@@ -429,9 +261,9 @@ app.post('/api/v1/auth/login', authLimiter, async (req, res) => {
 app.post('/api/v1/auth/forgot-password', passwordResetLimiter, async (req, res) => {
     try {
         const { email } = req.body;
-        if (!email) {
-            return res.status(400).json({ error: 'Email address is required.' });
-        }
+        if (!validEmail(email)) return res.status(400).json({ error: 'Enter a valid email address.' });
+        // Same response for every account while delivery is disabled or unconfigured.
+        if(!emailReady())return res.status(503).json({error:'Password reset email is temporarily unavailable. Contact the barangay office for account assistance.'});
 
         let userId = null;
         let firstName = '';
@@ -454,7 +286,7 @@ app.post('/api/v1/auth/forgot-password', passwordResetLimiter, async (req, res) 
 
         // Security best practice: If email is not found, respond with the same success message to prevent user enumeration
         if (!userId) {
-            return res.status(200).json({ status: 'success', message: 'If the account exists, a password reset link has been sent to your email.' });
+            return res.status(200).json({ status: 'success', message: 'If the account exists, password reset instructions will be emailed. Check your inbox and spam folder.' });
         }
 
         // 3. Generate secure reset token
@@ -470,7 +302,7 @@ app.post('/api/v1/auth/forgot-password', passwordResetLimiter, async (req, res) 
         );
 
         // 5. Construct Reset URL using VERIFICATION_BASE_URL (removing /verify subpath if it exists)
-        const baseUrl = (process.env.VERIFICATION_BASE_URL || 'http://localhost:5173/verify').replace('/verify', '');
+        const baseUrl = (publicBase + '/verify').replace('/verify', '');
         const resetUrl = `${baseUrl}/reset-password?token=${rawToken}&email=${encodeURIComponent(email)}`;
 
         // 6. Send email
@@ -487,9 +319,10 @@ app.post('/api/v1/auth/forgot-password', passwordResetLimiter, async (req, res) 
             <p>Best regards,<br/>E-Serbisyo Barangay Malaya Support</p>
         `;
 
-        await sendEmail(email, emailSubject, emailHtml);
+        const queued=await sendEmail(email, emailSubject, emailHtml,{reset:true});
+        if(!queued.success)await db.execute('UPDATE tbl_PasswordReset SET is_used=TRUE WHERE token_hash=?',[tokenHash]);
 
-        res.status(200).json({ status: 'success', message: 'If the account exists, a password reset link has been sent to your email.' });
+        res.status(200).json({ status: 'success', message: 'If the account exists, password reset instructions will be emailed. Check your inbox and spam folder.' });
     } catch (error) {
         console.error('[FORGOT PASSWORD ERROR]:', error);
         res.status(500).json({ error: 'Internal server error processing password reset.' });
@@ -544,20 +377,16 @@ app.post('/api/v1/auth/reset-password', passwordResetLimiter, async (req, res) =
         const hashedPassword = hashPassword(new_password);
 
         // 5. Update the user password in appropriate table
-        const [residents] = await db.query('SELECT resident_id FROM tbl_Residents WHERE email_address = ?', [email]);
-        if (residents.length > 0) {
-            await db.query('UPDATE tbl_Residents SET password_hash = ?, require_password_change = 0 WHERE email_address = ?', [hashedPassword, email]);
-        } else {
-            const [officials] = await db.query('SELECT user_id FROM tbl_BarangayOfficials WHERE email_official = ?', [email]);
-            if (officials.length > 0) {
-                await db.query('UPDATE tbl_BarangayOfficials SET password_hash = ?, require_password_change = 0 WHERE email_official = ?', [hashedPassword, email]);
-            } else {
-                return res.status(400).json({ error: 'User account not found.' });
-            }
-        }
-
-        // 6. Mark the token as used
-        await db.query('UPDATE tbl_PasswordReset SET is_used = TRUE WHERE reset_id = ?', [resetRecord.reset_id]);
+        const connection=await db.getConnection();
+        try{
+            await connection.beginTransaction();
+            const [claimed]=await connection.execute('UPDATE tbl_PasswordReset SET is_used=TRUE WHERE reset_id=? AND is_used=FALSE AND expires_at>NOW() AND attempt_count<5',[resetRecord.reset_id]);
+            if(!claimed.affectedRows){await connection.rollback();return res.status(400).json({error:'Invalid or expired password reset link.'});}
+            const [resident]=await connection.execute("UPDATE tbl_Residents SET password_hash=?,require_password_change=0 WHERE resident_id=? AND email_address=? AND account_status='Active'",[hashedPassword,resetRecord.user_id,email]);
+            if(!resident.affectedRows){const [official]=await connection.execute("UPDATE tbl_BarangayOfficials SET password_hash=?,require_password_change=0 WHERE user_id=? AND email_official=? AND account_status='Active'",[hashedPassword,resetRecord.user_id,email]);if(!official.affectedRows){await connection.rollback();return res.status(400).json({error:'User account unavailable.'});}}
+            await connection.execute('UPDATE tbl_PasswordReset SET is_used=TRUE WHERE email=?',[email]);
+            await connection.commit();
+        }catch(e){await connection.rollback();throw e;}finally{connection.release();}
 
         res.status(200).json({ status: 'success', message: 'Password has been reset successfully. You can now log in.' });
     } catch (error) {
@@ -566,43 +395,21 @@ app.post('/api/v1/auth/reset-password', passwordResetLimiter, async (req, res) =
     }
 });
 
-app.post('/api/v1/setup/superadmin', registerLimiter, async (req, res) => {
-    try {
-        const hashedPassword = hashPassword('SuperAdmin123');
-        const [existing] = await db.query('SELECT * FROM tbl_BarangayOfficials WHERE username = ?', ['superadmin']);
-
-        if (existing.length > 0) return res.status(400).json({ error: 'Captain account already exists.' });
-
-        const query = `
-            INSERT INTO tbl_BarangayOfficials (official_id, full_name, email_official, username, password_hash, role, account_status)
-            VALUES ('SA-001', 'System Administrator', 'admin@eserbisyo.com', 'superadmin', ?, 'Captain', 'Active')
-        `;
-
-        await db.query(query, [hashedPassword]);
-        res.status(201).json({ status: 'success', message: 'Default Captain created.', credentials: { username: 'superadmin', password: 'SuperAdmin123' } });
-    } catch (error) {
-        res.status(500).json({ status: 'error', message: error.message });
-    }
-});
-
-// ==========================================
-// PHASE 3: THE PUBLIC PORTAL
-// ==========================================
-
+app.get('/api/v1/public/events', liveUpdates.connect);
 app.get('/api/v1/public/announcements', async (req, res) => {
     try {
         const query = `
             SELECT announcement_id, title, content_body, image_path, target_audience, is_pinned, date_posted, status
-            FROM tbl_announcements 
+            FROM tbl_Announcements
             WHERE (LOWER(status) = 'published' OR LOWER(status) = 'active') 
-              AND (expiry_date IS NULL OR expiry_date > NOW())
+              AND date_posted <= NOW() AND target_audience = 'All' AND (expiry_date IS NULL OR expiry_date > NOW())
             ORDER BY is_pinned DESC, date_posted DESC
         `;
         const [announcements] = await db.query(query);
         res.status(200).json({ status: 'success', data: announcements });
     } catch (error) {
         console.error("[PUBLIC ANNOUNCEMENT FETCH ERROR]:", error);
-        res.status(500).json({ status: 'error', message: error.message });
+        res.status(500).json({status:'error',message:'Unable to complete the operation.'});
     }
 });
 
@@ -616,7 +423,7 @@ app.get('/api/v1/public/document-types', async (req, res) => {
         const [documents] = await db.query(query);
         res.status(200).json({ status: 'success', data: documents });
     } catch (error) {
-        res.status(500).json({ status: 'error', message: error.message });
+        res.status(500).json({status:'error',message:'Unable to complete the operation.'});
     }
 });
 
@@ -625,7 +432,7 @@ app.get('/api/v1/public/settings', async (req, res) => {
         const query = `
             SELECT setting_key, setting_value, description 
             FROM tbl_SystemSettings 
-            WHERE is_encrypted = FALSE
+            WHERE is_encrypted = FALSE AND setting_key IN ('barangay_name','barangay_address','contact_number','contact_email','barangay_logo','resident_registration_enabled','document_requests_enabled')
         `;
         const [settings] = await db.query(query);
         const formattedSettings = {};
@@ -635,51 +442,16 @@ app.get('/api/v1/public/settings', async (req, res) => {
 
         res.status(200).json({ status: 'success', data: formattedSettings });
     } catch (error) {
-        res.status(500).json({ status: 'error', message: error.message });
+        res.status(500).json({status:'error',message:'Unable to complete the operation.'});
     }
 });
 
-app.post('/api/v1/setup/seed-public', registerLimiter, async (req, res) => {
-    try {
-        await db.query(`
-            INSERT IGNORE INTO tbl_Announcements (title, content_body, status, expiry_date, is_pinned) 
-            VALUES 
-            ('Road Clearing Operations', 'Please be advised that road clearing will start on Monday.', 'Published', DATE_ADD(NOW(), INTERVAL 7 DAY), TRUE),
-            ('Free Medical Mission', 'Join us at the covered court this weekend for free checkups!', 'Published', DATE_ADD(NOW(), INTERVAL 3 DAY), FALSE)
-        `);
-
-        await db.query(`
-            INSERT IGNORE INTO tbl_DocumentTypes (type_name, description, base_fee, requirements) 
-            VALUES 
-            ('Barangay Clearance', 'Used for employment and general purposes.', 50.00, 'Valid ID, 1x1 Picture'),
-            ('Certificate of Indigency', 'Used for scholarship and financial aid. Free of charge.', 0.00, 'Proof of Income or Valid ID')
-        `);
-
-        await db.query(`
-            INSERT IGNORE INTO tbl_SystemSettings (setting_key, setting_value, description, is_encrypted) 
-            VALUES 
-            ('barangay_name', 'Barangay 143', 'The official name of the barangay', FALSE),
-            ('contact_email', 'admin@brgy143.gov.ph', 'Public contact email', FALSE),
-            ('auto_delete_id_proof_hours', '12', 'Hours after which uploaded ID proofs are automatically deleted from the server (0 = disabled)', FALSE)
-        `);
-
-        res.status(201).json({ status: 'success', message: 'Public portal dummy data seeded successfully!' });
-    } catch (error) {
-        res.status(500).json({ status: 'error', message: error.message });
-    }
-});
-
-// ==========================================
-// PHASE 4: SYSTEM CONFIGURATION & CONTENT
-// ==========================================
-
-// Endpoint 17: Update a System Setting (Captain Only)
-app.put('/api/v1/admin/settings/:setting_key', verifyJWT, roleGuard(['Captain']), async (req, res) => {
+app.put('/api/v1/admin/settings/:setting_key', verifyJWT, roleGuard(['Super Admin']), async (req, res) => {
     try {
         const { setting_value } = req.body;
         const { setting_key } = req.params;
 
-        if (!setting_value) {
+        if (setting_value === undefined || setting_value === null) {
             return res.status(400).json({ error: 'setting_value is required.' });
         }
 
@@ -691,19 +463,19 @@ app.put('/api/v1/admin/settings/:setting_key', verifyJWT, roleGuard(['Captain'])
         if (result.affectedRows === 0) {
             return res.status(404).json({ error: 'Setting key not found.' });
         }
+        await logAction({user_id:req.user.id,user_type:'Official',table_affected:'tbl_SystemSettings',action_type:'UPDATE',new_value:{setting_key},ip_address:req.ip});
 
         res.status(200).json({ status: 'success', message: `Setting '${setting_key}' updated successfully.` });
     } catch (error) {
-        res.status(500).json({ status: 'error', message: error.message });
+        res.status(500).json({status:'error',message:'Unable to complete the operation.'});
     }
 });
 
 // Endpoint 18: Create a Document Type (Captain, Secretary)
 app.post('/api/v1/admin/document-types', verifyJWT, roleGuard(['Captain', 'Secretary']), async (req, res) => {
     try {
-        const { type_name, description, base_fee, requirements, validity_days, is_available } = req.body;
-
-        if (!type_name) return res.status(400).json({ error: 'type_name is required.' });
+        let data;try{data=documentFields(req.body);}catch(e){return res.status(400).json({error:e.message});}
+        const {type_name,description,base_fee,requirements,validity_days,is_available}=data;
 
         const insertQuery = `
             INSERT INTO tbl_DocumentTypes 
@@ -711,14 +483,14 @@ app.post('/api/v1/admin/document-types', verifyJWT, roleGuard(['Captain', 'Secre
             VALUES (?, ?, ?, ?, ?, ?, ?)
         `;
 
-        await db.query(insertQuery, [
+        await auditedMutation(req,{table:'tbl_DocumentTypes',action:'CREATE',sql:insertQuery,params:[
             type_name, description || null, base_fee || 0.00, requirements || null,
             validity_days || 180, is_available !== undefined ? is_available : true, req.user.id
-        ]);
+        ]});
 
         res.status(201).json({ status: 'success', message: 'Document type created successfully.' });
     } catch (error) {
-        res.status(500).json({ status: 'error', message: error.message });
+        res.status(500).json({status:'error',message:'Unable to complete the operation.'});
     }
 });
 
@@ -729,14 +501,15 @@ app.get('/api/v1/admin/document-types', verifyJWT, roleGuard(['Admin', 'Captain'
         const [documents] = await db.query(query);
         res.status(200).json({ status: 'success', data: documents });
     } catch (error) {
-        res.status(500).json({ status: 'error', message: error.message });
+        res.status(500).json({status:'error',message:'Unable to complete the operation.'});
     }
 });
 
 // Endpoint 19: Update a Document Type
 app.put('/api/v1/admin/document-types/:id', verifyJWT, roleGuard(['Captain', 'Secretary']), async (req, res) => {
     try {
-        const { type_name, description, base_fee, requirements, validity_days, is_available } = req.body;
+        let data;try{data=documentFields(req.body);}catch(e){return res.status(400).json({error:e.message});}
+        const {type_name,description,base_fee,requirements,validity_days,is_available}=data;
         const { id } = req.params;
 
         const updateQuery = `
@@ -745,15 +518,13 @@ app.put('/api/v1/admin/document-types/:id', verifyJWT, roleGuard(['Captain', 'Se
             WHERE doc_type_id = ?
         `;
 
-        const [result] = await db.query(updateQuery, [
-            type_name, description, base_fee, requirements, validity_days, is_available, req.user.id, id
-        ]);
+        const result = await auditedMutation(req,{table:'tbl_DocumentTypes',id,action:'UPDATE',sql:updateQuery,params:[type_name,description??null,base_fee,requirements??null,validity_days,is_available,req.user.id,id]});
 
         if (result.affectedRows === 0) return res.status(404).json({ error: 'Document type not found.' });
 
         res.status(200).json({ status: 'success', message: 'Document type updated successfully.' });
     } catch (error) {
-        res.status(500).json({ status: 'error', message: error.message });
+        res.status(500).json({status:'error',message:'Unable to complete the operation.'});
     }
 });
 
@@ -768,12 +539,12 @@ app.put('/api/v1/admin/document-types/:id/layout', verifyJWT, roleGuard(['Captai
         }
 
         const configString = JSON.stringify(layout_config);
-        const [result] = await db.query('UPDATE tbl_DocumentTypes SET layout_config = ? WHERE doc_type_id = ?', [configString, id]);
+        const result = await auditedMutation(req,{table:'tbl_DocumentTypes',id,action:'UPDATE_LAYOUT',sql:'UPDATE tbl_DocumentTypes SET layout_config = ? WHERE doc_type_id = ?',params:[configString,id]});
 
         if (result.affectedRows === 0) return res.status(404).json({ error: 'Document type not found.' });
         res.status(200).json({ status: 'success', message: 'Layout configuration updated successfully.' });
     } catch (error) {
-        res.status(500).json({ status: 'error', message: error.message });
+        res.status(500).json({status:'error',message:'Unable to complete the operation.'});
     }
 });
 
@@ -787,33 +558,38 @@ app.get('/api/v1/admin/announcements', verifyJWT, roleGuard(['Captain', 'Admin',
     try {
         const query = `
             SELECT a.*, o.full_name as posted_by_name 
-            FROM tbl_announcements a
+            FROM tbl_Announcements a
             LEFT JOIN tbl_BarangayOfficials o ON a.posted_by = o.user_id
             ORDER BY a.is_pinned DESC, a.date_posted DESC
         `;
         const [announcements] = await db.query(query);
         res.status(200).json({ status: 'success', data: announcements });
     } catch (error) {
-        res.status(500).json({ status: 'error', message: error.message });
+        res.status(500).json({status:'error',message:'Unable to complete the operation.'});
     }
 });
 
 // Endpoint 39: Create Announcement
 // Endpoint 38.5: Upload Announcement Image (returns local image path)
-app.post('/api/v1/admin/announcements/upload-image', verifyJWT, roleGuard(['Admin', 'Captain', 'Secretary']), fileUploadLimiter, uploadAnnouncement.single('announcement_image'), (req, res) => {
+app.post('/api/v1/admin/announcements/upload-image', verifyJWT, roleGuard(['Admin', 'Captain', 'Secretary']), fileUploadLimiter, uploadAnnouncement.single('announcement_image'), validateFiles, async (req, res) => {
     try {
         if (!req.file) return res.status(400).json({ status: 'error', message: 'No image file provided.' });
-        const imageUrl = `/uploads/announcements/${req.file.filename}`;
+        const ext = {'image/png':'.png','image/jpeg':'.jpg','image/webp':'.webp'}[req.file.mimetype];
+        const id = 'announcement_' + crypto.randomUUID() + ext;
+        await encryptAndSaveFile(req.file.buffer,id,true);
+        const imageUrl = '/uploads/announcements/' + id;
         res.status(200).json({ status: 'success', image_path: imageUrl });
     } catch (error) {
-        res.status(500).json({ status: 'error', message: error.message });
+        res.status(500).json({status:'error',message:'Unable to complete the operation.'});
     }
 });
 
 // Endpoint 39: Create Announcement
 app.post('/api/v1/admin/announcements', verifyJWT, roleGuard(['Captain', 'Admin', 'Secretary']), async (req, res) => {
     try {
-        const { title, content_body, target_audience, is_pinned, status, expiry_date, image_path } = req.body;
+        const { title, content_body, target_audience, is_pinned, status, date_posted, expiry_date, image_path } = req.body;
+        let window; try { window=announcementWindow(date_posted,expiry_date); } catch(e) { return res.status(400).json({error:e.message}); }
+        if(typeof title!=='string'||!title.trim()||title.length>255||typeof content_body!=='string'||!content_body.trim())return res.status(400).json({error:'Provide a title (up to 255 characters) and announcement content.'});
         const posted_by = req.user.id;
         const userRole = req.user.role;
 
@@ -823,22 +599,23 @@ app.post('/api/v1/admin/announcements', verifyJWT, roleGuard(['Captain', 'Admin'
         }
 
         const insertQuery = `
-            INSERT INTO tbl_announcements (title, content_body, target_audience, is_pinned, status, expiry_date, image_path, posted_by)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO tbl_Announcements (title, content_body, target_audience, is_pinned, status, date_posted, expiry_date, image_path, posted_by)
+            VALUES (?, ?, ?, ?, ?, COALESCE(?,NOW()), ?, ?, ?)
         `;
 
-        await db.query(insertQuery, [
+        const [created]=await db.query(insertQuery, [
             title, content_body, target_audience || 'All',
             is_pinned ? 1 : 0, finalStatus,
-            expiry_date || null, image_path || null, posted_by
+            window.from, window.until, image_path || null, posted_by
         ]);
+        await logAction({user_id:posted_by,user_type:'Official',table_affected:'tbl_Announcements',record_id:created.insertId,action_type:'CREATE',new_value:{status:finalStatus},ip_address:req.ip});
 
         const msg = finalStatus === 'Pending Approval'
             ? 'Announcement submitted for approval. It will be published once reviewed.'
             : 'Announcement created successfully.';
         res.status(201).json({ status: 'success', message: msg });
     } catch (error) {
-        res.status(500).json({ status: 'error', message: error.message });
+        res.status(500).json({status:'error',message:'Unable to complete the operation.'});
     }
 });
 
@@ -846,11 +623,11 @@ app.post('/api/v1/admin/announcements', verifyJWT, roleGuard(['Captain', 'Admin'
 app.put('/api/v1/admin/announcements/:id', verifyJWT, roleGuard(['Captain', 'Admin', 'Secretary']), async (req, res) => {
     try {
         const { id } = req.params;
-        const { title, content_body, target_audience, is_pinned, status, expiry_date, image_path, rejection_reason } = req.body;
+        const { title, content_body, target_audience, is_pinned, status, date_posted, expiry_date, image_path, rejection_reason } = req.body;
         const userRole = req.user.role;
         const userId = req.user.id;
 
-        const [existing] = await db.query('SELECT * FROM tbl_announcements WHERE announcement_id = ?', [id]);
+        const [existing] = await db.query('SELECT * FROM tbl_Announcements WHERE announcement_id = ?', [id]);
         if (existing.length === 0) return res.status(404).json({ error: 'Announcement not found.' });
         const announcement = existing[0];
 
@@ -859,6 +636,7 @@ app.put('/api/v1/admin/announcements/:id', verifyJWT, roleGuard(['Captain', 'Adm
         }
 
         if (title && content_body) {
+            let window; try { window=announcementWindow(date_posted,expiry_date); } catch(e) { return res.status(400).json({error:e.message}); }
             let finalStatus = status || announcement.status;
             if (userRole === 'Admin') {
                 if (finalStatus === 'Published') finalStatus = 'Pending Approval';
@@ -867,20 +645,17 @@ app.put('/api/v1/admin/announcements/:id', verifyJWT, roleGuard(['Captain', 'Adm
             // If the image is being replaced or removed, delete the old file from disk
             const oldImagePath = announcement.image_path;
             const newImagePath = image_path !== undefined ? (image_path || null) : oldImagePath;
-            if (oldImagePath && oldImagePath !== newImagePath) {
-                deleteAnnouncementImage(oldImagePath);
-            }
-
             const updateQuery = `
-                UPDATE tbl_announcements 
-                SET title = ?, content_body = ?, target_audience = ?, is_pinned = ?, status = ?, expiry_date = ?, image_path = ?
+                UPDATE tbl_Announcements
+                SET title = ?, content_body = ?, target_audience = ?, is_pinned = ?, status = ?, date_posted = CASE WHEN ? THEN COALESCE(?,NOW()) ELSE date_posted END, expiry_date = ?, image_path = ?
                 WHERE announcement_id = ?
             `;
             await db.query(updateQuery, [
                 title, content_body, target_audience,
                 is_pinned ? 1 : 0, finalStatus,
-                expiry_date || null, newImagePath, id
+                date_posted!==undefined, window.from, expiry_date===undefined?announcement.expiry_date:window.until, newImagePath, id
             ]);
+            if(oldImagePath&&oldImagePath!==newImagePath)await deleteAnnouncementImage(oldImagePath);
 
             if (userRole !== 'Admin' && status === 'Published' && announcement.status === 'Pending Approval') {
                 await logAction({
@@ -919,14 +694,15 @@ app.put('/api/v1/admin/announcements/:id', verifyJWT, roleGuard(['Captain', 'Adm
             if (userRole === 'Admin' && finalStatus === 'Published') {
                 return res.status(403).json({ error: 'Admins cannot publish announcements directly.' });
             }
-            const updateQuery = `UPDATE tbl_announcements SET is_pinned = ?, status = ? WHERE announcement_id = ?`;
+            const updateQuery = `UPDATE tbl_Announcements SET is_pinned = ?, status = ? WHERE announcement_id = ?`;
             await db.query(updateQuery, [is_pinned ? 1 : 0, finalStatus, id]);
         }
 
+        await logAction({user_id:userId,user_type:'Official',table_affected:'tbl_Announcements',record_id:id,action_type:'UPDATE',old_value:{status:announcement.status},new_value:{status:status||announcement.status},ip_address:req.ip});
         res.status(200).json({ status: 'success', message: 'Announcement updated successfully.' });
     } catch (error) {
         console.error("[ANNOUNCEMENT UPDATE ERROR]:", error);
-        res.status(500).json({ status: 'error', message: error.message });
+        res.status(500).json({status:'error',message:'Unable to complete the operation.'});
     }
 });
 
@@ -944,7 +720,7 @@ app.get('/api/v1/admin/announcements/:id/rejection-reason', verifyJWT, roleGuard
         const parsed = typeof logs[0].new_value === 'string' ? JSON.parse(logs[0].new_value) : logs[0].new_value;
         res.status(200).json({ status: 'success', rejection_reason: parsed?.rejection_reason || null });
     } catch (error) {
-        res.status(500).json({ status: 'error', message: error.message });
+        res.status(500).json({status:'error',message:'Unable to complete the operation.'});
     }
 });
 
@@ -953,12 +729,13 @@ app.delete('/api/v1/admin/announcements/:id', verifyJWT, roleGuard(['Captain', '
     try {
         const { id } = req.params;
         // Fetch image_path before deleting so we can clean up the file
-        const [rows] = await db.query('SELECT image_path FROM tbl_announcements WHERE announcement_id = ?', [id]);
-        if (rows.length > 0) deleteAnnouncementImage(rows[0].image_path);
-        await db.query('DELETE FROM tbl_announcements WHERE announcement_id = ?', [id]);
+        const [rows] = await db.query('SELECT image_path FROM tbl_Announcements WHERE announcement_id = ?', [id]);
+        if(!rows.length)return res.status(404).json({error:'Announcement not found.'});
+        await auditedMutation(req,{table:'tbl_Announcements',id,action:'DELETE',sql:'DELETE FROM tbl_Announcements WHERE announcement_id = ?',params:[id]});
+        await deleteAnnouncementImage(rows[0].image_path);
         res.status(200).json({ status: 'success', message: 'Announcement deleted.' });
     } catch (error) {
-        res.status(500).json({ status: 'error', message: error.message });
+        res.status(500).json({status:'error',message:'Unable to complete the operation.'});
     }
 });
 
@@ -968,16 +745,16 @@ app.get('/api/v1/admin/residents', verifyJWT, roleGuard(['Admin', 'Captain', 'Se
     try {
         const query = `
             SELECT resident_id, first_name, middle_name, last_name, email_address, 
-                   contact_number, address_street, account_status, id_proof_image
+                   DATE_FORMAT(date_of_birth,'%Y-%m-%d') AS date_of_birth, civil_status, contact_number, address_street, account_status, id_proof_image
             FROM tbl_Residents
             ORDER BY CASE WHEN account_status = 'Pending' THEN 1 ELSE 2 END, last_name ASC
         `;
         const [residents] = await db.query(query);
 
-        res.status(200).json({ status: 'success', data: residents });
+        res.status(200).json({ status: 'success', data: residents.map(r=>({...r,contact_number:decryptData(r.contact_number)})) });
     } catch (error) {
         console.error("[FETCH RESIDENTS ERROR]:", error);
-        res.status(500).json({ status: 'error', message: error.message });
+        res.status(500).json({status:'error',message:'Unable to complete the operation.'});
     }
 });
 
@@ -990,6 +767,10 @@ app.put('/api/v1/admin/residents/:id/status', verifyJWT, roleGuard(['Admin', 'Ca
         if (!['Pending', 'Active', 'Blocked'].includes(account_status)) {
             return res.status(400).json({ error: "Invalid status. Must be 'Pending', 'Active', or 'Blocked'." });
         }
+        if(account_status!=='Active'&&!['Super Admin','Captain'].includes(req.user.role))return res.status(403).json({error:'Only the Captain or Super Admin can block or suspend accounts.'});
+        const [current]=await db.execute('SELECT account_status,id_proof_image,email_address FROM tbl_Residents WHERE resident_id=?',[id]);
+        if(!current.length)return res.status(404).json({error:'Resident not found.'});
+        if(account_status==='Active'&&current[0].account_status==='Pending'&&!current[0].id_proof_image)return res.status(409).json({error:'A valid ID proof is required before activation.'});
 
         const [result] = await db.query(
             'UPDATE tbl_Residents SET account_status = ? WHERE resident_id = ?',
@@ -997,11 +778,33 @@ app.put('/api/v1/admin/residents/:id/status', verifyJWT, roleGuard(['Admin', 'Ca
         );
 
         if (result.affectedRows === 0) return res.status(404).json({ error: 'Resident not found.' });
+        await logStatusChange(req.user.id,'Official','tbl_Residents',id,current[0].account_status,account_status,req.ip);
+        if(account_status!==current[0].account_status)await sendEmail(current[0].email_address,'E-Serbisyo account status',`Your resident account status has been changed to ${account_status}. Sign in to review your account or contact the barangay.`);
 
         res.status(200).json({ status: 'success', message: `Resident account successfully marked as ${account_status}.` });
     } catch (error) {
-        res.status(500).json({ status: 'error', message: error.message });
+        res.status(500).json({status:'error',message:'Unable to complete the operation.'});
     }
+});
+
+app.put('/api/v1/admin/residents/:id/profile',verifyJWT,roleGuard(['Super Admin']),async(req,res)=>{
+    let connection,locked=false;
+    try{
+        connection=await db.getConnection();
+        const [[lock]]=await connection.execute('SELECT GET_LOCK(?,5) AS acquired',[residentLock]);
+        if(Number(lock.acquired)!==1)return res.status(503).json({error:'Resident records are busy; retry shortly.'});
+        locked=true;await connection.beginTransaction();
+        const [rows]=await connection.execute("SELECT first_name,middle_name,last_name,DATE_FORMAT(date_of_birth,'%Y-%m-%d') AS date_of_birth,civil_status,email_address,contact_number,address_street FROM tbl_Residents WHERE resident_id=? FOR UPDATE",[req.params.id]);
+        if(!rows.length){await connection.rollback();return res.status(404).json({error:'Resident not found.'});}
+        const old={...rows[0],contact_number:decryptData(rows[0].contact_number)};
+        let r;try{r=residentFields({...old,...req.body});}catch(e){await connection.rollback();return res.status(400).json({error:e.message});}
+        const [duplicates]=await connection.execute('SELECT resident_id FROM tbl_Residents WHERE resident_id<>? AND (email_address=? OR (LOWER(TRIM(first_name))=LOWER(TRIM(?)) AND LOWER(TRIM(last_name))=LOWER(TRIM(?)) AND LOWER(TRIM(address_street))=LOWER(TRIM(?))))',[req.params.id,r.email_address,r.first_name,r.last_name,r.address_street]);
+        if(duplicates.length){await connection.rollback();return res.status(409).json({error:'Another resident has this email or name and address.'});}
+        await connection.execute('UPDATE tbl_Residents SET first_name=?,middle_name=?,last_name=?,date_of_birth=?,civil_status=?,email_address=?,contact_number=?,address_street=? WHERE resident_id=?',[r.first_name,r.middle_name||null,r.last_name,r.date_of_birth,r.civil_status,r.email_address,encryptData(r.contact_number),r.address_street,req.params.id]);
+        if(old.email_address!==r.email_address)await connection.execute('UPDATE tbl_PasswordReset SET is_used=TRUE WHERE email=?',[old.email_address]);
+        await connection.execute("INSERT INTO tbl_AuditLogs (user_id,user_type,table_affected,record_id,action_type,new_value,ip_address) VALUES (?,'Official','tbl_Residents',?,'UPDATE',?,?)",[req.user.id,req.params.id,JSON.stringify({fields:Object.keys(r).filter(k=>String(old[k]??'')!==r[k])}),req.ip]);
+        await connection.commit();res.json({message:'Resident profile corrected; archived documents are unchanged.'});
+    }catch(e){if(connection)await connection.rollback();res.status(e.code==='ER_DUP_ENTRY'?409:500).json({error:e.code==='ER_DUP_ENTRY'?'Email already belongs to another resident.':'Unable to correct resident profile.'});}finally{if(connection){if(locked)await connection.execute('SELECT RELEASE_LOCK(?)',[residentLock]).catch(()=>{});connection.release();}}
 });
 
 // Endpoint 20.6: Reject Resident Registration (Admin/Captain/Secretary)
@@ -1045,7 +848,7 @@ app.put('/api/v1/admin/residents/:id/reject', verifyJWT, roleGuard(['Admin', 'Ca
 
         res.status(200).json({ status: 'success', message: 'Registration rejected. Resident has been notified.' });
     } catch (error) {
-        res.status(500).json({ status: 'error', message: error.message });
+        res.status(500).json({status:'error',message:'Unable to complete the operation.'});
     }
 });
 
@@ -1063,7 +866,7 @@ app.get('/api/v1/admin/residents/:id/rejection-reason', verifyJWT, roleGuard(['A
         const parsed = typeof logs[0].new_value === 'string' ? JSON.parse(logs[0].new_value) : logs[0].new_value;
         res.status(200).json({ status: 'success', rejection_reason: parsed?.rejection_reason || null });
     } catch (error) {
-        res.status(500).json({ status: 'error', message: error.message });
+        res.status(500).json({status:'error',message:'Unable to complete the operation.'});
     }
 });
 
@@ -1075,98 +878,11 @@ app.get('/api/v1/admin/residents/:id/rejection-reason', verifyJWT, roleGuard(['A
 // FIX: Added upload.single('id_proof_image') to parse the FormData!
 // Endpoint 21: Create Document Request (With Secure Server-Side File Loophole)
 // UPDATE: Changed from upload.single to upload.fields
-app.post('/api/v1/requests', verifyJWT, roleGuard(['Resident']), requestCreationLimiter, upload.fields([
-    { name: 'id_proof_image', maxCount: 1 },
-    { name: 'supporting_docs', maxCount: 5 } // The Loophole Array
-]), async (req, res) => {
-    try {
-        const { doc_type_id, purpose } = req.body;
-        const resident_id = req.user.id;
-
-        if (!doc_type_id || !purpose) {
-            return res.status(400).json({ status: 'error', message: 'doc_type_id and purpose are required.' });
-        }
-
-        // Active Request Constraint (5.2)
-        const [existingActive] = await db.query(`
-            SELECT request_id FROM tbl_Requests 
-            WHERE resident_id = ? AND doc_type_id = ? 
-            AND request_status IN ('Pending', 'For Verification', 'For Payment', 'Processing', 'Ready for Pickup')
-        `, [resident_id, doc_type_id]);
-
-        if (existingActive.length > 0) {
-            return res.status(403).json({
-                status: 'error',
-                message: 'You already have an active request for this document type. Please wait for it to be completed or rejected before filing another.'
-            });
-        }
-
-        // --- NEW: Generate Reference Number EARLY ---
-        // We need this generated first so we can attach it to the supporting document filenames!
-        const dateString = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-        const randomStr = Math.floor(1000 + Math.random() * 9000);
-        const reference_no = `REQ-${dateString}-${randomStr}`;
-
-        // --- Handle the ID Proof Upload ---
-        // UPDATE: req.file is now req.files['id_proof_image'][0]
-        if (req.files && req.files['id_proof_image'] && req.files['id_proof_image'][0].buffer) {
-            const idFile = req.files['id_proof_image'][0];
-            const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
-
-            let ext = '.bin';
-            if (idFile.mimetype === 'image/jpeg') ext = '.jpg';
-            else if (idFile.mimetype === 'image/png') ext = '.png';
-            else if (idFile.mimetype === 'application/pdf') ext = '.pdf';
-
-            const savedFilename = `idproof_${resident_id}_${uniqueSuffix}${ext}.enc`;
-
-            // Encrypt and save to the vault
-            encryptAndSaveFile(idFile.buffer, savedFilename);
-
-            // Update the resident's profile with their new ID proof
-            await db.query('UPDATE tbl_Residents SET id_proof_image = ? WHERE resident_id = ?', [savedFilename, resident_id]);
-        }
-
-        // --- NEW: Process Supporting Documents (The Loophole) ---
-        if (req.files && req.files['supporting_docs']) {
-            req.files['supporting_docs'].forEach((file, index) => {
-                if (file.buffer) {
-                    const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
-
-                    let ext = '.bin';
-                    if (file.mimetype === 'image/jpeg') ext = '.jpg';
-                    else if (file.mimetype === 'image/png') ext = '.png';
-                    else if (file.mimetype === 'application/pdf') ext = '.pdf';
-
-                    // CRITICAL: We embed the reference_no right into the filename
-                    const savedSupportName = `support_${reference_no}_${index}_${uniqueSuffix}${ext}.enc`;
-
-                    // Encrypt and save using your existing utility!
-                    encryptAndSaveFile(file.buffer, savedSupportName);
-                }
-            });
-            console.log(`[SYSTEM] Saved and encrypted ${req.files['supporting_docs'].length} supporting files for ${reference_no}.`);
-        }
-
-        // --- Insert the Request ---
-        // This remains 100% compliant with the PDF schema (No supporting_docs column!)
-        const insertQuery = `
-            INSERT INTO tbl_Requests (resident_id, doc_type_id, reference_no, purpose, request_status)
-            VALUES (?, ?, ?, ?, 'Pending')
-        `;
-        const [result] = await db.query(insertQuery, [resident_id, doc_type_id, reference_no, purpose]);
-
-        res.status(201).json({
-            status: 'success',
-            message: 'Document request submitted successfully.',
-            reference_no: reference_no,
-            request_id: Number(result.insertId) // Safely converted BigInt to Number
-        });
-
-    } catch (error) {
-        console.error("[REQUEST SUBMIT ERROR]:", error);
-        res.status(500).json({ status: 'error', message: error.message });
-    }
+app.post('/api/v1/requests',verifyJWT,roleGuard(['Resident']),requestCreationLimiter,featureEnabled('document_requests_enabled'),upload.fields([{name:'id_proof_image',maxCount:1},{name:'supporting_docs',maxCount:5}]),validateFiles,async(req,res)=>{
+    try{
+        const result=await createRequest({residentId:req.user.id,docTypeId:req.body.doc_type_id,purpose:req.body.purpose,files:req.files,actor:req.user.id,ip:req.ip});
+        res.status(201).json({status:'success',message:'Document request submitted successfully.',...result});
+    }catch(e){res.status(e instanceof RequestError?e.status:500).json({error:e instanceof RequestError?e.message:'Unable to submit the request. Check your details and try again.'});}
 });
 
 // Endpoint 22: View My Requests (Resident Only)
@@ -1185,7 +901,7 @@ app.get('/api/v1/requests/resident/me', verifyJWT, roleGuard(['Resident']), asyn
 
         res.status(200).json({ status: 'success', data: requests });
     } catch (error) {
-        res.status(500).json({ status: 'error', message: error.message });
+        res.status(500).json({status:'error',message:'Unable to complete the operation.'});
     }
 });
 
@@ -1204,7 +920,7 @@ app.get('/api/v1/requests/pending', verifyJWT, roleGuard(['Secretary', 'Captain'
 
         res.status(200).json({ status: 'success', data: pendingRequests });
     } catch (error) {
-        res.status(500).json({ status: 'error', message: error.message });
+        res.status(500).json({status:'error',message:'Unable to complete the operation.'});
     }
 });
 
@@ -1217,6 +933,7 @@ app.put('/api/v1/requests/:request_id/verify', verifyJWT, roleGuard(['Admin', 'C
         const { request_id } = req.params;
         const official_id = req.user.id;
 
+        if (action === 'Reject' && !String(rejection_reason || '').trim()) return res.status(400).json({error:'A rejection reason is required.'});
         if (!['Approve', 'Reject'].includes(action)) {
             return res.status(400).json({ error: "Invalid action. Must be 'Approve' or 'Reject'." });
         }
@@ -1236,28 +953,16 @@ app.put('/api/v1/requests/:request_id/verify', verifyJWT, roleGuard(['Admin', 'C
         const resident_id = current[0].resident_id;
         const { first_name, email_address, type_name, base_fee, purpose } = current[0];
 
-        let newStatus = action === 'Reject' ? 'Rejected' : 'For Payment';
+        let newStatus = action === 'Reject' ? 'Rejected' : (Number(base_fee) === 0 ? 'Processing' : 'For Payment');
 
         // 2. Update the database
-        const updateQuery = `
-            UPDATE tbl_Requests 
-            SET request_status = ?, rejection_reason = ?, processed_by = ?
-            WHERE request_id = ? AND request_status = 'Pending'
-        `;
-        const [result] = await db.query(updateQuery, [newStatus, rejection_reason || null, official_id, request_id]);
-
-        if (result.affectedRows === 0) {
-            return res.status(400).json({ error: 'Request is already processed or does not exist.' });
-        }
-
-        // 3. Log the change to the Audit Trail (Phase 8 Requirement)
-        await logStatusChange(official_id, 'Official', 'tbl_Requests', request_id, oldStatus, newStatus, req.ip);
+        await transition({id:request_id,from:['Pending'],to:newStatus,actor:official_id,ip:req.ip,reason:action==='Reject'?String(rejection_reason).trim():null,generate:action==='Approve'});
 
         // 4. Send Email Notification
         let emailSubject = '';
         let emailHtml = '';
 
-        if (newStatus === 'For Payment') {
+        if (newStatus !== 'Rejected') {
             const isJobseeker = purpose && purpose.includes('[FIRST-TIME JOBSEEKER]');
             const isFree = Number(base_fee) === 0;
 
@@ -1266,7 +971,7 @@ app.put('/api/v1/requests/:request_id/verify', verifyJWT, roleGuard(['Admin', 'C
             if (isJobseeker) {
                 emailHtml = `Hi ${first_name},<br/><br/>Your request for <b>${type_name}</b> (Reference No: <b>${refNo}</b>) has been approved!<br/><br/>Under the First-Time Jobseekers Assistance Act (RA 11261), your document is <b>exempted from fees</b>. Please present your Reference Number and original signed Oath/Agreement at the Treasurer's desk to verify your exemption.<br/><br/>Thank you!`;
             } else if (isFree) {
-                emailHtml = `Hi ${first_name},<br/><br/>Your request for <b>${type_name}</b> (Reference No: <b>${refNo}</b>) has been approved!<br/><br/>This document is <b>free of charge</b>. Please present your Reference Number at the Treasurer's desk to clear your document for processing.<br/><br/>Thank you!`;
+                emailHtml = `Hi ${first_name},<br/><br/>Your request for <b>${type_name}</b> (Reference No: <b>${refNo}</b>) has been approved!<br/><br/>This document is <b>free of charge</b> and will proceed directly to processing.<br/><br/>Thank you!`;
             } else {
                 emailHtml = `Hi ${first_name},<br/><br/>Your request for <b>${type_name}</b> (Reference No: <b>${refNo}</b>) has been approved!<br/><br/>To proceed with document processing, please pay the fee of <b>PHP ${base_fee}</b> at the Barangay Treasurer's office.<br/><br/>Thank you!`;
             }
@@ -1284,7 +989,8 @@ app.put('/api/v1/requests/:request_id/verify', verifyJWT, roleGuard(['Admin', 'C
 
     } catch (error) {
         console.error("[VERIFICATION ERROR]:", error);
-        res.status(500).json({ status: 'error', message: error.message });
+        if(error instanceof DocumentError)return res.status(error.status).json({error:error.message,message:error.message});
+        res.status(500).json({status:'error',message:'Unable to complete the operation.'});
     }
 });
 
@@ -1390,71 +1096,13 @@ app.get('/api/v1/admin/dashboard-stats', verifyJWT, roleGuard(['Admin', 'Captain
             }
         });
     } catch (error) {
-        res.status(500).json({ status: 'error', message: error.message });
+        res.status(500).json({status:'error',message:'Unable to complete the operation.'});
     }
 });
 
 // Endpoint 29: Process Payment (Treasurer/Admin Only)
-app.put('/api/v1/payments/:request_id', verifyJWT, roleGuard(['Captain', 'Treasurer']), async (req, res) => {
-    try {
-        const { request_id } = req.params;
-        const { or_number, amount_paid } = req.body;
-        const treasurer_id = req.user.id;
+app.put('/api/v1/payments/:request_id', verifyJWT, roleGuard(['Treasurer']), (req,res)=>paymentHandler(req,res));
 
-        if (!or_number || !amount_paid) {
-            return res.status(400).json({ status: 'error', message: 'OR Number and Amount Paid are required.' });
-        }
-
-        // 1. Verify the request is actually waiting for payment
-        const [request] = await db.query(
-            'SELECT reference_no, request_status FROM tbl_Requests WHERE request_id = ?',
-            [request_id]
-        );
-
-        if (request.length === 0) return res.status(404).json({ error: 'Request not found.' });
-        if (request[0].request_status !== 'For Payment') {
-            return res.status(400).json({ error: 'Request is not in the payment stage.' });
-        }
-
-        // 2. Update status to 'Processing' (Ready for PDF Generation)
-        const updateQuery = `
-            UPDATE tbl_Requests 
-            SET request_status = 'Processing', processed_by = ? 
-            WHERE request_id = ?
-        `;
-        await db.query(updateQuery, [treasurer_id, request_id]);
-
-        // 3. Log the Financial Transaction to the Audit Trail (Phase 8)
-        await logPayment(treasurer_id, 'Official', request_id, amount_paid, or_number, req.ip);
-        await logStatusChange(treasurer_id, 'Official', 'tbl_Requests', request_id, 'For Payment', 'Processing', req.ip);
-
-        res.status(200).json({
-            status: 'success',
-            message: 'Payment recorded. Request is now in the processing queue.'
-        });
-
-    } catch (error) {
-        console.error("[PAYMENT ERROR]:", error);
-        res.status(500).json({ status: 'error', message: error.message });
-    }
-});
-
-// Endpoint 24.5: Update Resident ID Proof (Resident Only)
-app.put('/api/v1/residents/me/id-proof', verifyJWT, roleGuard(['Resident']), fileUploadLimiter, async (req, res) => {
-    try {
-        const { id_proof_filename } = req.body;
-        const resident_id = req.user.id;
-
-        if (!id_proof_filename) return res.status(400).json({ error: 'id_proof_filename is required.' });
-
-        await db.query('UPDATE tbl_Residents SET id_proof_image = ? WHERE resident_id = ?', [id_proof_filename, resident_id]);
-        res.status(200).json({ status: 'success', message: 'ID Proof updated successfully.' });
-    } catch (error) {
-        res.status(500).json({ status: 'error', message: error.message });
-    }
-});
-
-// Endpoint 24.5a: Get Resident's Own ID Proof (Resident Only)
 app.get('/api/v1/residents/me/id-proof', verifyJWT, roleGuard(['Resident']), async (req, res) => {
     try {
         const residentId = req.user.id;
@@ -1468,7 +1116,7 @@ app.get('/api/v1/residents/me/id-proof', verifyJWT, roleGuard(['Resident']), asy
         }
 
         const filename = rows[0].id_proof_image;
-        const decryptedBuffer = decryptFileBuffer(filename);
+        const decryptedBuffer = await decryptFileBuffer(filename);
 
         let mimeType = 'application/octet-stream';
         if (filename.toLowerCase().includes('.png')) mimeType = 'image/png';
@@ -1479,12 +1127,12 @@ app.get('/api/v1/residents/me/id-proof', verifyJWT, roleGuard(['Resident']), asy
         res.send(decryptedBuffer);
     } catch (error) {
         console.error("[RESIDENT GET ID PROOF ERROR]:", error);
-        res.status(500).json({ status: 'error', message: error.message });
+        res.status(500).json({status:'error',message:'Unable to complete the operation.'});
     }
 });
 
 // Endpoint 24.5b: Update Resident ID Proof File (Resident Only)
-app.put('/api/v1/residents/me/update-id', verifyJWT, roleGuard(['Resident']), fileUploadLimiter, upload.single('id_proof_image'), async (req, res) => {
+app.put('/api/v1/residents/me/update-id', verifyJWT, roleGuard(['Resident']), fileUploadLimiter, upload.single('id_proof_image'), validateFiles, async (req, res) => {
     try {
         const residentId = req.user.id;
         if (!req.file || !req.file.buffer) {
@@ -1500,14 +1148,14 @@ app.put('/api/v1/residents/me/update-id', verifyJWT, roleGuard(['Resident']), fi
         const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
         const savedFilename = `idproof_reg_${uniqueSuffix}${ext}.enc`;
 
-        encryptAndSaveFile(idFile.buffer, savedFilename);
+        await encryptAndSaveFile(idFile.buffer, savedFilename);
 
         await db.query('UPDATE tbl_Residents SET id_proof_image = ? WHERE resident_id = ?', [savedFilename, residentId]);
 
         res.status(200).json({ status: 'success', message: 'ID Proof updated successfully.', filename: savedFilename });
     } catch (error) {
         console.error("[UPDATE ID PROOF ERROR]:", error);
-        res.status(500).json({ status: 'error', message: error.message });
+        res.status(500).json({status:'error',message:'Unable to complete the operation.'});
     }
 });
 
@@ -1541,7 +1189,7 @@ app.get('/api/v1/residents/me/profile', verifyJWT, roleGuard(['Resident']), asyn
         res.status(200).json({ status: 'success', data: user });
     } catch (error) {
         console.error("PROFILE FETCH ERROR:", error.message);
-        res.status(500).json({ status: 'error', message: error.message });
+        res.status(500).json({status:'error',message:'Unable to complete the operation.'});
     }
 });
 
@@ -1549,6 +1197,7 @@ app.get('/api/v1/residents/me/profile', verifyJWT, roleGuard(['Resident']), asyn
 app.put('/api/v1/residents/me/password', verifyJWT, roleGuard(['Resident']), async (req, res) => {
     try {
         const { current_password, new_password } = req.body;
+        if(typeof current_password !== 'string' || typeof new_password !== 'string' || current_password === new_password) return res.status(400).json({error:'Enter a different password.'});
         const residentId = req.user.id;
 
         if (!current_password || !new_password) {
@@ -1575,10 +1224,10 @@ app.put('/api/v1/residents/me/password', verifyJWT, roleGuard(['Resident']), asy
             [hashedNew, residentId]
         );
 
-        res.status(200).json({ status: 'success', message: 'Password updated successfully and account secured.' });
+        res.status(200).json({ status: 'success', message: 'Password updated successfully and account secured.', token: generateToken({id:residentId,role:'Resident',passwordHash:hashedNew}) });
     } catch (error) {
         console.error("RESIDENT PASSWORD UPDATE ERROR:", error.message);
-        res.status(500).json({ status: 'error', message: error.message });
+        res.status(500).json({status:'error',message:'Unable to complete the operation.'});
     }
 });
 
@@ -1586,13 +1235,13 @@ app.put('/api/v1/residents/me/password', verifyJWT, roleGuard(['Resident']), asy
 app.get('/api/v1/admin/profile', verifyJWT, roleGuard(['Admin', 'Captain', 'Secretary', 'Treasurer']), async (req, res) => {
     try {
         const [user] = await db.query(
-            'SELECT official_id, full_name, email_official, username, role, account_status FROM tbl_barangayofficials WHERE user_id = ?',
+            'SELECT official_id, full_name, email_official, username, role, account_status FROM tbl_BarangayOfficials WHERE user_id = ?',
             [req.user.id]
         );
         if (user.length === 0) return res.status(404).json({ error: 'User not found' });
         res.status(200).json({ status: 'success', data: user[0] });
     } catch (error) {
-        res.status(500).json({ status: 'error', message: error.message });
+        res.status(500).json({status:'error',message:'Unable to complete the operation.'});
     }
 });
 
@@ -1600,7 +1249,7 @@ app.get('/api/v1/admin/profile', verifyJWT, roleGuard(['Admin', 'Captain', 'Secr
 app.get('/api/v1/admin/profile/security-check', verifyJWT, roleGuard(['Admin', 'Captain', 'Secretary', 'Treasurer']), async (req, res) => {
     try {
         const [user] = await db.query(
-            'SELECT require_password_change, role FROM tbl_barangayofficials WHERE user_id = ?',
+            'SELECT require_password_change, role FROM tbl_BarangayOfficials WHERE user_id = ?',
             [req.user.id]
         );
         if (user.length === 0) return res.status(404).json({ error: 'Official not found' });
@@ -1611,7 +1260,7 @@ app.get('/api/v1/admin/profile/security-check', verifyJWT, roleGuard(['Admin', '
             role: user[0].role
         });
     } catch (error) {
-        res.status(500).json({ status: 'error', message: error.message });
+        res.status(500).json({status:'error',message:'Unable to complete the operation.'});
     }
 });
 
@@ -1619,6 +1268,7 @@ app.get('/api/v1/admin/profile/security-check', verifyJWT, roleGuard(['Admin', '
 app.put('/api/v1/admin/profile/password', verifyJWT, roleGuard(['Admin', 'Captain', 'Secretary', 'Treasurer']), async (req, res) => {
     try {
         const { current_password, new_password } = req.body;
+        if(typeof current_password !== 'string' || typeof new_password !== 'string' || new_password.length < 8 || current_password === new_password) return res.status(400).json({error:'Enter your current password and a different password of at least 8 characters.'});
         const userId = req.user.id;
 
         // [Inference] We fetch the current hash to verify identity or allow forced reset
@@ -1629,7 +1279,7 @@ app.put('/api/v1/admin/profile/password', verifyJWT, roleGuard(['Admin', 'Captai
 
         // Skip current password check ONLY if backend logic allows a "forced reset" keyword 
         // OR simply verify the current password provided matches the temp one.
-        if (current_password !== 'SYSTEM_FORCED_RESET' && hashedCurrent !== user[0].password_hash) {
+        if (!user.length || hashedCurrent !== user[0].password_hash) {
             return res.status(400).json({ error: 'Incorrect current password' });
         }
 
@@ -1641,9 +1291,9 @@ app.put('/api/v1/admin/profile/password', verifyJWT, roleGuard(['Admin', 'Captai
             [hashedNew, userId]
         );
 
-        res.status(200).json({ status: 'success', message: 'Password updated and account secured.' });
+        res.status(200).json({ status: 'success', message: 'Password updated and account secured.', token: generateToken({id:userId,role:req.user.role,passwordHash:hashedNew}) });
     } catch (error) {
-        res.status(500).json({ status: 'error', message: error.message });
+        res.status(500).json({status:'error',message:'Unable to complete the operation.'});
     }
 });
 
@@ -1665,7 +1315,7 @@ app.get('/api/v1/payments/queue', verifyJWT, roleGuard(['Treasurer', 'Captain'])
         const [paymentQueue] = await db.query(query);
         res.status(200).json({ status: 'success', data: paymentQueue });
     } catch (error) {
-        res.status(500).json({ status: 'error', message: error.message });
+        res.status(500).json({status:'error',message:'Unable to complete the operation.'});
     }
 });
 
@@ -1695,7 +1345,7 @@ app.get('/api/v1/admin/requests', verifyJWT, roleGuard(['Admin', 'Captain', 'Sec
         res.status(200).json({ status: 'success', data: requests });
     } catch (error) {
         console.error("[ADMIN REQUESTS ERROR]:", error);
-        res.status(500).json({ status: 'error', message: error.message });
+        res.status(500).json({status:'error',message:'Unable to complete the operation.'});
     }
 });
 
@@ -1705,7 +1355,7 @@ app.get('/api/v1/admin/view-file/:filename', verifyJWT, roleGuard(['Admin', 'Cap
         const { filename } = req.params;
 
         // Use the utility function correctly by passing just the filename
-        const decryptedBuffer = decryptFileBuffer(filename);
+        const decryptedBuffer = await decryptFileBuffer(filename);
 
         let contentType = 'application/octet-stream';
         if (filename.toLowerCase().includes('.jpg') || filename.toLowerCase().includes('.jpeg')) contentType = 'image/jpeg';
@@ -1726,11 +1376,7 @@ app.get('/api/v1/admin/view-file/:filename', verifyJWT, roleGuard(['Admin', 'Cap
 app.get('/api/v1/admin/request-files/:refNo', verifyJWT, roleGuard(['Admin', 'Captain', 'Secretary']), async (req, res) => {
     try {
         const { refNo } = req.params;
-        const uploadDir = path.join(__dirname, 'uploads');
-
-        // Scan the directory for files matching 'support_REQ-XXXXXX'
-        const files = fs.readdirSync(uploadDir);
-        const matchingFiles = files.filter(f => f.includes(`support_${refNo}`));
+        const matchingFiles = await listSupportFiles(refNo);
 
         res.status(200).json({ status: 'success', files: matchingFiles });
     } catch (error) {
@@ -1739,208 +1385,19 @@ app.get('/api/v1/admin/request-files/:refNo', verifyJWT, roleGuard(['Admin', 'Ca
 });
 
 // Endpoint 26: Process a Payment / Update Payment Status (Treasurer / Captain)
-app.post('/api/v1/payments', verifyJWT, roleGuard(['Treasurer', 'Captain']), async (req, res) => {
-    try {
-        const { request_id, amount_paid, or_number, payor_name, payment_status } = req.body;
-        const treasurer_id = req.user.id;
-
-        // Ensure critical fields exist
-        if (!request_id || amount_paid === undefined || !or_number || !payor_name) {
-            return res.status(400).json({ error: 'request_id, amount_paid, or_number, and payor_name are required.' });
-        }
-
-        // Apply toggable payment status (defaults to 'Paid' if not supplied)
-        const final_status = payment_status || 'Paid';
-        if (!['Unpaid', 'Paid', 'Refunded', 'Exempted'].includes(final_status)) {
-            return res.status(400).json({ error: "Invalid payment_status. Must be 'Unpaid', 'Paid', 'Refunded', or 'Exempted'." });
-        }
-
-        // 1. Upsert the payment record into tbl_Payments (Insert if new, Update if exists)
-        const insertPaymentQuery = `
-            INSERT INTO tbl_Payments (request_id, amount_paid, or_number, treasurer_id, payment_status, payor_name)
-            VALUES (?, ?, ?, ?, ?, ?)
-            ON DUPLICATE KEY UPDATE 
-                amount_paid = VALUES(amount_paid),
-                or_number = VALUES(or_number),
-                treasurer_id = VALUES(treasurer_id),
-                payment_status = VALUES(payment_status),
-                payor_name = VALUES(payor_name)
-        `;
-        await db.query(insertPaymentQuery, [request_id, amount_paid, or_number, treasurer_id, final_status, payor_name]);
-
-        // 2. Intelligent request routing depending on the payment outcome
-        let next_request_status = 'For Payment';
-        if (final_status === 'Paid' || final_status === 'Exempted') {
-            next_request_status = 'Processing'; // Cleared for printing
-        } else if (final_status === 'Refunded') {
-            next_request_status = 'Cancelled';
-        }
-
-        // Get old status for status change log
-        const [oldRequest] = await db.query('SELECT request_status FROM tbl_Requests WHERE request_id = ?', [request_id]);
-        const oldStatus = oldRequest.length > 0 ? oldRequest[0].request_status : 'For Payment';
-
-        // Update the request status
-        const updateRequestQuery = `
-            UPDATE tbl_Requests 
-            SET request_status = ? 
-            WHERE request_id = ?
-        `;
-        await db.query(updateRequestQuery, [next_request_status, request_id]);
-
-        // Audit Logging
-        await logPayment(treasurer_id, 'Official', request_id, amount_paid, or_number, req.ip);
-        if (oldStatus !== next_request_status) {
-            await logStatusChange(treasurer_id, 'Official', 'tbl_Requests', request_id, oldStatus, next_request_status, req.ip);
-        }
-
-        // Fetch request and resident details for email
-        const [reqDetails] = await db.query(`
-            SELECT r.reference_no, res.first_name, res.email_address, dt.type_name
-            FROM tbl_Requests r
-            JOIN tbl_Residents res ON r.resident_id = res.resident_id
-            JOIN tbl_DocumentTypes dt ON r.doc_type_id = dt.doc_type_id
-            WHERE r.request_id = ?
-        `, [request_id]);
-
-        if (reqDetails.length > 0) {
-            const { reference_no, first_name, email_address, type_name } = reqDetails[0];
-            let emailSubject = '';
-            let emailHtml = '';
-
-            if (next_request_status === 'Processing') {
-                emailSubject = `Payment Confirmed - Reference #${reference_no}`;
-                emailHtml = `Hi ${first_name},<br/><br/>Your payment for <b>${type_name}</b> (Reference No: <b>${reference_no}</b>) has been confirmed.<br/><br/>We have started processing your document. You will receive another notification once it is printed and ready for pickup.<br/><br/>Thank you!`;
-            } else if (next_request_status === 'Cancelled') {
-                emailSubject = `Request Cancelled & Refunded - Reference #${reference_no}`;
-                emailHtml = `Hi ${first_name},<br/><br/>Your request for <b>${type_name}</b> (Reference No: <b>${reference_no}</b>) has been cancelled and marked as refunded. Please visit the Treasurer's office for details.`;
-            }
-
-            if (emailSubject) {
-                await sendEmail(email_address, emailSubject, emailHtml);
-            }
-        }
-
-        res.status(201).json({
-            status: 'success',
-            message: `Payment successfully encoded as ${final_status}. Request is now ${next_request_status}.`
-        });
-    } catch (error) {
-        // Handle Duplicate OR Number cleanly
-        if (error.code === 'ER_DUP_ENTRY') {
-            return res.status(400).json({ error: 'Duplicate entry detected. The OR Number already exists on another transaction.' });
-        }
-        res.status(500).json({ status: 'error', message: error.message });
-    }
+app.post('/api/v1/payments', verifyJWT, roleGuard(['Treasurer']), (req,res)=>{
+    if(req.body.payment_status && req.body.payment_status !== 'Paid')return res.status(400).json({error:'Use the dedicated payment workflow.'});
+    return paymentHandler(req,res);
 });
+app.post('/api/v1/payments/exempt/:request_id',verifyJWT,roleGuard(['Treasurer']),(req,res)=>paymentHandler(req,res,true));
 
-// Endpoint 27: Mark Document as Exempted / Free (Treasurer / Captain)
-app.post('/api/v1/payments/exempt/:request_id', verifyJWT, roleGuard(['Treasurer', 'Captain']), async (req, res) => {
-    try {
-        const { request_id } = req.params;
-        const treasurer_id = req.user.id;
-        const { payor_name } = req.body; // usually the resident's name
+// All status changes use the dedicated, validated workflow endpoints.
 
-        if (!payor_name) return res.status(400).json({ error: 'payor_name is required for the audit log.' });
-
-        // Generate a pseudo OR number for exempted logs
-        const pseudo_or = `EXEMPT-${Date.now()}`;
-
-        const insertPaymentQuery = `
-            INSERT INTO tbl_Payments (request_id, amount_paid, or_number, treasurer_id, payment_status, payor_name)
-            VALUES (?, 0.00, ?, ?, 'Exempted', ?)
-        `;
-        await db.query(insertPaymentQuery, [request_id, pseudo_or, treasurer_id, payor_name]);
-
-        const updateRequestQuery = `
-            UPDATE tbl_Requests 
-            SET request_status = 'Processing' 
-            WHERE request_id = ? AND request_status = 'For Payment'
-        `;
-        await db.query(updateRequestQuery, [request_id]);
-
-        // Audit Logging
-        await logPayment(treasurer_id, 'Official', request_id, 0.00, pseudo_or, req.ip);
-        await logStatusChange(treasurer_id, 'Official', 'tbl_Requests', request_id, 'For Payment', 'Processing', req.ip);
-
-        // Fetch request and resident details for email
-        const [reqDetails] = await db.query(`
-            SELECT r.reference_no, res.first_name, res.email_address, dt.type_name
-            FROM tbl_Requests r
-            JOIN tbl_Residents res ON r.resident_id = res.resident_id
-            JOIN tbl_DocumentTypes dt ON r.doc_type_id = dt.doc_type_id
-            WHERE r.request_id = ?
-        `, [request_id]);
-
-        if (reqDetails.length > 0) {
-            const { reference_no, first_name, email_address, type_name } = reqDetails[0];
-            await sendEmail(
-                email_address,
-                `Document Processing (Exempted) - Reference #${reference_no}`,
-                `Hi ${first_name},<br/><br/>Your request for <b>${type_name}</b> (Reference No: <b>${reference_no}</b>) has been marked as <b>Exempted/Free</b>.<br/><br/>We have started processing your document. You will receive another notification once it is printed and ready for pickup.`
-            );
-        }
-
-        res.status(201).json({ status: 'success', message: 'Document marked as Exempted/Free. Request is now Processing.' });
-    } catch (error) {
-        res.status(500).json({ status: 'error', message: error.message });
-    }
-});
-
-// Endpoint 28: Update Request Status (Approve/Reject)
-app.put('/api/v1/admin/requests/:id/status', verifyJWT, roleGuard(['Admin', 'Captain', 'Secretary', 'Treasurer']), async (req, res) => {
-    try {
-        const { id } = req.params;
-        const { new_status, rejection_reason } = req.body;
-        const adminId = req.user.id;
-
-        // 1. Get current status for the audit log
-        const [current] = await db.query('SELECT request_status, reference_no FROM tbl_Requests WHERE request_id = ?', [id]);
-        if (current.length === 0) return res.status(404).json({ status: 'error', message: 'Request not found.' });
-
-        const oldStatus = current[0].request_status;
-        const refNo = current[0].reference_no;
-
-        // 2. Update the status and rejection reason (if any)
-        const updateQuery = `
-            UPDATE tbl_Requests 
-            SET request_status = ?, rejection_reason = ?, processed_by = ? 
-            WHERE request_id = ?
-        `;
-        await db.query(updateQuery, [new_status, rejection_reason || null, adminId, id]);
-
-        // 3. Log the change to the Audit Trail
-        await logStatusChange(adminId, 'Official', 'tbl_Requests', id, oldStatus, new_status, req.ip);
-
-        res.status(200).json({
-            status: 'success',
-            message: `Request ${new_status === 'Rejected' ? 'rejected' : 'verified'} successfully.`
-        });
-
-    } catch (error) {
-        console.error("[STATUS UPDATE ERROR]:", error);
-        res.status(500).json({ status: 'error', message: 'Failed to update request status.' });
-    }
-});
-
-// Endpoint 28: Mark Request as Ready for Pickup (Secretary / Captain)
 app.put('/api/v1/requests/:request_id/ready', verifyJWT, roleGuard(['Admin', 'Captain', 'Secretary']), adminLimiter, async (req, res) => {
     try {
         const { request_id } = req.params;
 
-        const updateQuery = `
-            UPDATE tbl_Requests 
-            SET request_status = 'Ready for Pickup' 
-            WHERE request_id = ? AND request_status = 'Processing'
-        `;
-        const [result] = await db.query(updateQuery, [request_id]);
-
-        if (result.affectedRows === 0) {
-            return res.status(400).json({ error: 'Request must be in Processing state to be marked as Ready for Pickup.' });
-        }
-
-        // Audit Logging
-        await logStatusChange(req.user.id, 'Official', 'tbl_Requests', request_id, 'Processing', 'Ready for Pickup', req.ip);
+        await transition({id:request_id,from:['Processing'],to:'Ready for Pickup',actor:req.user.id,ip:req.ip,generate:true});
 
         // Fetch request and resident details for email
         const [reqDetails] = await db.query(`
@@ -1962,7 +1419,8 @@ app.put('/api/v1/requests/:request_id/ready', verifyJWT, roleGuard(['Admin', 'Ca
 
         res.status(200).json({ status: 'success', message: 'Request marked as Ready for Pickup.' });
     } catch (error) {
-        res.status(500).json({ status: 'error', message: error.message });
+        if(error instanceof DocumentError)return res.status(error.status).json({error:error.message,message:error.message});
+        res.status(500).json({status:'error',message:'Unable to complete the operation.'});
     }
 });
 
@@ -1971,19 +1429,7 @@ app.put('/api/v1/requests/:request_id/issue', verifyJWT, roleGuard(['Admin', 'Ca
     try {
         const { request_id } = req.params;
 
-        const updateQuery = `
-            UPDATE tbl_Requests 
-            SET request_status = 'Issued', pickup_date = NOW()
-            WHERE request_id = ? AND request_status = 'Ready for Pickup'
-        `;
-        const [result] = await db.query(updateQuery, [request_id]);
-
-        if (result.affectedRows === 0) {
-            return res.status(400).json({ error: 'Request must be Ready for Pickup before it can be Issued.' });
-        }
-
-        // Audit Logging
-        await logStatusChange(req.user.id, 'Official', 'tbl_Requests', request_id, 'Ready for Pickup', 'Issued', req.ip);
+        await transition({id:request_id,from:['Ready for Pickup'],to:'Issued',actor:req.user.id,ip:req.ip,generate:true});
 
         // Fetch request and resident details for email
         const [reqDetails] = await db.query(`
@@ -2005,7 +1451,8 @@ app.put('/api/v1/requests/:request_id/issue', verifyJWT, roleGuard(['Admin', 'Ca
 
         res.status(200).json({ status: 'success', message: 'Document successfully issued and recorded in the database.' });
     } catch (error) {
-        res.status(500).json({ status: 'error', message: error.message });
+        if(error instanceof DocumentError)return res.status(error.status).json({error:error.message,message:error.message});
+        res.status(500).json({status:'error',message:'Unable to complete the operation.'});
     }
 });
 
@@ -2016,10 +1463,11 @@ app.put('/api/v1/requests/:request_id/issue', verifyJWT, roleGuard(['Admin', 'Ca
 // Endpoint 30: Signature Vault - Upload Signature (Captain / Captain)
 app.post('/api/v1/admin/signatures/upload', verifyJWT, roleGuard(['Captain']), express.raw({ type: 'image/png', limit: '2mb' }), async (req, res) => {
     try {
+        if(!verifyFileType(req.body,'image/png'))return res.status(400).json({error:'A valid PNG signature is required.'});
         if (!Buffer.isBuffer(req.body)) return res.status(400).json({ error: 'No PNG signature provided in binary body.' });
 
         const filename = `sig_${req.user.id}_${Date.now()}.png.enc`;
-        encryptAndSaveFile(req.body, filename);
+        await encryptAndSaveFile(req.body, filename);
 
         // Update tbl_DigitalSignatures
         await db.query(`
@@ -2029,7 +1477,7 @@ app.post('/api/v1/admin/signatures/upload', verifyJWT, roleGuard(['Captain']), e
         `, [req.user.id, filename]);
 
         res.status(200).json({ status: 'success', message: 'Digital signature securely vaulted.', filename });
-    } catch (error) { res.status(500).json({ status: 'error', message: error.message }); }
+    } catch (error) { res.status(500).json({status:'error',message:'Unable to complete the operation.'}); }
 });
 
 // Endpoint 30.2: Get My Active Signature (Captain / Captain Only)
@@ -2041,101 +1489,46 @@ app.get('/api/v1/admin/signatures/me', verifyJWT, roleGuard(['Captain']), async 
         );
         res.status(200).json({ status: 'success', data: sig[0] || null });
     } catch (error) {
-        res.status(500).json({ status: 'error', message: error.message });
+        res.status(500).json({status:'error',message:'Unable to complete the operation.'});
     }
 });
 
 // Endpoint 34.5: Get All Barangay Officials (Captain Only)
-app.get('/api/v1/admin/officials', verifyJWT, roleGuard(['Captain']), async (req, res) => {
+app.get('/api/v1/admin/officials', verifyJWT, roleGuard(['Super Admin']), async (req, res) => {
     try {
         const query = `
             SELECT user_id, official_id, full_name, email_official, username, role, account_status, last_login 
             FROM tbl_BarangayOfficials 
-            WHERE role != 'Captain'
             ORDER BY full_name ASC
         `;
         const [officials] = await db.query(query);
         res.status(200).json({ status: 'success', data: officials });
     } catch (error) {
-        res.status(500).json({ status: 'error', message: error.message });
+        res.status(500).json({status:'error',message:'Unable to complete the operation.'});
     }
 });
 
 // Endpoint 31: PDF Generation & QR Stamping (Secretary / Captain)
 app.get('/api/v1/requests/:request_id/generate-pdf', verifyJWT, roleGuard(['Secretary', 'Captain']), adminLimiter, async (req, res) => {
+    const connection=await db.getConnection();
     try {
-        const { request_id } = req.params;
-
-        // 1. Fetch full request data with resident details, layout_config, AND template_file
-        const query = `
-            SELECT r.*, res.first_name, res.last_name, res.address_street, dt.type_name, dt.layout_config, dt.template_file
-            FROM tbl_Requests r
-            JOIN tbl_Residents res ON r.resident_id = res.resident_id
-            JOIN tbl_DocumentTypes dt ON r.doc_type_id = dt.doc_type_id
-            WHERE r.request_id = ? AND r.request_status = 'Processing'
-        `;
-        const [rows] = await db.query(query, [request_id]);
-        if (rows.length === 0) return res.status(404).json({ error: 'Request not found or not cleared for printing.' });
-        const requestData = rows[0];
-
-        // 2. Parse Layout Config
-        let layout = {};
-        try {
-            layout = JSON.parse(requestData.layout_config || '{}');
-        } catch (e) {
-            console.error("Layout Config Parse Error, using defaults.");
-        }
-
-        // 3. Fetch Active Captain Signature
-        const [sigRows] = await db.query("SELECT signature_blob FROM tbl_DigitalSignatures WHERE status = 'Active' LIMIT 1");
-        let sigBuffer = null;
-        if (sigRows.length > 0) {
-            sigBuffer = decryptFileBuffer(sigRows[0].signature_blob);
-        }
-
-        // 4. Fetch Document Template (Background) - Phase 7.1 Integration
-        let templateBuffer = null;
-        if (requestData.template_file) {
-            try {
-                templateBuffer = decryptFileBuffer(requestData.template_file);
-            } catch (e) {
-                console.error("Template decryption failed, using blank page:", e.message);
-            }
-        }
-
-        // 5. Generate Cryptographic QR String (Phase 7.3)
-        // Format: Hash(RefNo + Secret) - SHA256 per FR6
-        const secretKey = process.env.JWT_SECRET || 'brgy_secret';
-        const qrHash = crypto.createHash('sha256').update(requestData.reference_no + secretKey).digest('hex');
-        const verificationBase = process.env.VERIFICATION_BASE_URL || 'http://localhost:5173/verify';
-        const verificationUrl = `${verificationBase}/${qrHash}`;
-
-        // Save hash to DB
-        await db.query("UPDATE tbl_Requests SET qr_code_string = ? WHERE request_id = ?", [qrHash, request_id]);
-
-        // 6. Generate the PDF with the layout config and template
-        const pdfBuffer = await generateBarangayPDF(requestData, sigBuffer, verificationUrl, layout, templateBuffer);
-
-        // Audit Logging for Document Printed
-        await logDocumentPrint(req.user.id, 'Official', request_id, requestData.reference_no, req.ip);
-
-        // 7. Serve the PDF
-        res.setHeader('Content-Type', 'application/pdf');
-        res.setHeader('Content-Disposition', `attachment; filename=${requestData.reference_no}.pdf`);
-        res.send(pdfBuffer);
-
-    } catch (error) { res.status(500).json({ status: 'error', message: error.message }); }
+        await connection.beginTransaction();
+        const [rows]=await connection.execute('SELECT request_status FROM tbl_Requests WHERE request_id=? FOR UPDATE',[req.params.request_id]);
+        if(!rows.length||!['Processing','Ready for Pickup','Issued'].includes(rows[0].request_status))throw new DocumentError('Request is not cleared for printing.');
+        const {buffer,request}=await ensureDocument(connection,req.params.request_id,{allowGenerate:rows[0].request_status!=='Issued'});
+        await connection.execute("INSERT INTO tbl_AuditLogs (user_id,user_type,table_affected,record_id,action_type,new_value,ip_address) VALUES (?,'Official','tbl_Requests',?,'DOCUMENT_PRINTED',?,?)",[req.user.id,request.request_id,JSON.stringify({reference_no:request.reference_no}),req.ip]);
+        await connection.commit();
+        res.type('application/pdf').attachment(`${request.reference_no}.pdf`).send(buffer);
+    }catch(error){await connection.rollback();res.status(error.status||500).json({error:error instanceof DocumentError?error.message:'Unable to generate the document. Check the configured template and signature.'});}
+    finally{connection.release();}
 });
-
-
-
 // ==========================================
 // PHASE 7: DOCUMENT GENERATION & CRYPTOGRAPHY (Continued)
 // ==========================================
 
 // Endpoint 30.5: Template Upload (Background Document Template)
 // Using multer for file upload
-app.post('/api/v1/admin/document-types/:id/template', verifyJWT, roleGuard(['Captain', 'Secretary']), upload.single('file'), async (req, res) => {
+app.post('/api/v1/admin/document-types/:id/template', verifyJWT, roleGuard(['Captain', 'Secretary']), upload.single('file'), validateFiles, async (req, res) => {
     try {
         const { id } = req.params;
 
@@ -2154,7 +1547,7 @@ app.post('/api/v1/admin/document-types/:id/template', verifyJWT, roleGuard(['Cap
         const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
         const savedFilename = `template_${id}_${uniqueSuffix}${fileExtension}.enc`;
 
-        encryptAndSaveFile(fileBuffer, savedFilename);
+        await encryptAndSaveFile(fileBuffer, savedFilename);
 
         // Update tbl_DocumentTypes.template_file
         await db.query(
@@ -2168,7 +1561,7 @@ app.post('/api/v1/admin/document-types/:id/template', verifyJWT, roleGuard(['Cap
             filename: savedFilename
         });
     } catch (error) {
-        res.status(500).json({ status: 'error', message: error.message });
+        res.status(500).json({status:'error',message:'Unable to complete the operation.'});
     }
 });
 
@@ -2184,7 +1577,7 @@ app.post('/api/v1/admin/document-types/:id/test-pdf', verifyJWT, roleGuard(['Cap
         let templateBuffer = null;
         if (docRows[0].template_file) {
             try {
-                templateBuffer = decryptFileBuffer(docRows[0].template_file);
+                templateBuffer = await decryptFileBuffer(docRows[0].template_file);
             } catch (e) {
                 console.error("Template decryption failed:", e.message);
             }
@@ -2193,7 +1586,7 @@ app.post('/api/v1/admin/document-types/:id/test-pdf', verifyJWT, roleGuard(['Cap
         const [sigRows] = await db.query("SELECT signature_blob FROM tbl_DigitalSignatures WHERE status = 'Active' LIMIT 1");
         let sigBuffer = null;
         if (sigRows.length > 0) {
-            try { sigBuffer = decryptFileBuffer(sigRows[0].signature_blob); } catch (e) { }
+            try { sigBuffer = await decryptFileBuffer(sigRows[0].signature_blob); } catch (e) { }
         }
 
         const dummyData = {
@@ -2216,7 +1609,7 @@ app.post('/api/v1/admin/document-types/:id/test-pdf', verifyJWT, roleGuard(['Cap
         res.setHeader('Content-Disposition', `inline; filename=test_print.pdf`);
         res.send(pdfBuffer);
     } catch (error) {
-        res.status(500).json({ status: 'error', message: error.message });
+        res.status(500).json({status:'error',message:'Unable to complete the operation.'});
     }
 });
 
@@ -2225,7 +1618,7 @@ app.get('/api/v1/public/verify/:qr_hash', async (req, res) => {
     try {
         const { qr_hash } = req.params;
         const query = `
-            SELECT r.reference_no, r.request_status, r.date_requested, dt.type_name, res.first_name, res.last_name, r.pickup_date
+            SELECT r.reference_no, r.request_status, r.date_requested, dt.type_name, dt.validity_days, res.first_name, res.last_name, r.pickup_date
             FROM tbl_Requests r
             JOIN tbl_Residents res ON r.resident_id = res.resident_id
             JOIN tbl_DocumentTypes dt ON r.doc_type_id = dt.doc_type_id
@@ -2238,8 +1631,9 @@ app.get('/api/v1/public/verify/:qr_hash', async (req, res) => {
         }
 
         const doc = rows[0];
-        const allowedStatuses = ['Issued', 'Ready for Pickup', 'Processing'];
-        const isValid = allowedStatuses.includes(doc.request_status);
+        const allowedStatuses = ['Issued'];
+        const expiry = doc.pickup_date ? new Date(new Date(doc.pickup_date).getTime() + Number(doc.validity_days || 180)*86400000) : null;
+        const isValid = allowedStatuses.includes(doc.request_status) && expiry && expiry > new Date();
 
         let message = 'This is an authentic Barangay Document.';
         if (doc.request_status === 'Processing') {
@@ -2268,7 +1662,7 @@ app.get('/api/v1/public/verify/:qr_hash', async (req, res) => {
 // ==========================================
 
 // Endpoint 33: Create Official Account (Captain Only)
-app.post('/api/v1/admin/officials', verifyJWT, roleGuard(['Captain']), async (req, res) => {
+app.post('/api/v1/admin/officials', verifyJWT, roleGuard(['Super Admin']), async (req, res) => {
     try {
         const { official_id, full_name, email_official, username, password, role } = req.body;
 
@@ -2278,7 +1672,7 @@ app.post('/api/v1/admin/officials', verifyJWT, roleGuard(['Captain']), async (re
         }
 
         // Validate role
-        const validRoles = ['Admin', 'Secretary', 'Treasurer', 'Captain', 'Captain'];
+        const validRoles = ['Admin', 'Secretary', 'Treasurer', 'Captain', 'Super Admin'];
         if (!validRoles.includes(role)) {
             return res.status(400).json({ error: `Invalid role. Must be one of: ${validRoles.join(', ')}` });
         }
@@ -2323,12 +1717,22 @@ app.post('/api/v1/admin/officials', verifyJWT, roleGuard(['Captain']), async (re
             official_id: result.insertId
         });
     } catch (error) {
-        res.status(500).json({ status: 'error', message: error.message });
+        res.status(500).json({status:'error',message:'Unable to complete the operation.'});
     }
 });
 
 // Endpoint 34: Update Official Account Status (Captain Only)
-app.put('/api/v1/admin/officials/:id/status', verifyJWT, roleGuard(['Captain']), async (req, res) => {
+app.put('/api/v1/admin/officials/:id',verifyJWT,roleGuard(['Super Admin']),async(req,res)=>{
+    const {official_id,full_name,email_official,username,role}=req.body;
+    if(![official_id,full_name,email_official,username,role].every(v=>typeof v==='string'&&v.trim())||official_id.length>50||full_name.length>255||username.length>100||email_official.length>255||!/^\S+@\S+\.\S+$/.test(email_official)||!['Admin','Secretary','Treasurer','Captain','Super Admin'].includes(role))return res.status(400).json({error:'Enter valid official details.'});
+    if(Number(req.params.id)===Number(req.user.id)&&role!=='Super Admin')return res.status(400).json({error:'You cannot remove your own Super Admin role.'});
+    const connection=await db.getConnection();
+    try{await connection.beginTransaction();const [old]=await connection.execute('SELECT official_id,full_name,email_official,username,role FROM tbl_BarangayOfficials WHERE user_id=? FOR UPDATE',[req.params.id]);if(!old.length){await connection.rollback();return res.status(404).json({error:'Official not found.'});}
+        await connection.execute('UPDATE tbl_BarangayOfficials SET official_id=?,full_name=?,email_official=?,username=?,role=? WHERE user_id=?',[official_id.trim(),full_name.trim(),email_official.trim(),username.trim(),role,req.params.id]);
+        await connection.execute("INSERT INTO tbl_AuditLogs (user_id,user_type,table_affected,record_id,action_type,old_value,new_value,ip_address) VALUES (?,'Official','tbl_BarangayOfficials',?,'UPDATE',?,?,?)",[req.user.id,req.params.id,JSON.stringify({role:old[0].role}),JSON.stringify({role,username}),req.ip]);await connection.commit();res.json({message:'Official details updated.'});
+    }catch(e){await connection.rollback();res.status(e.code==='ER_DUP_ENTRY'?409:500).json({error:e.code==='ER_DUP_ENTRY'?'Official ID, email or username already exists.':'Unable to update official.'});}finally{connection.release();}
+});
+app.put('/api/v1/admin/officials/:id/status', verifyJWT, roleGuard(['Super Admin']), async (req, res) => {
     try {
         const { id } = req.params;
         const { account_status } = req.body;
@@ -2376,17 +1780,20 @@ app.put('/api/v1/admin/officials/:id/status', verifyJWT, roleGuard(['Captain']),
             message: `Official account status updated to ${account_status}.`
         });
     } catch (error) {
-        res.status(500).json({ status: 'error', message: error.message });
+        res.status(500).json({status:'error',message:'Unable to complete the operation.'});
     }
 });
 
 // Endpoint 35: View Audit Logs (Captain Only) - Forensic Dashboard
 // Endpoint 35: View Audit Logs (Captain Only) - Forensic Dashboard
-app.get('/api/v1/admin/audit-logs', verifyJWT, roleGuard(['Captain']), async (req, res) => {
+app.get('/api/v1/admin/audit-logs', verifyJWT, roleGuard(['Super Admin']), async (req, res) => {
     try {
         const limit = parseInt(req.query.limit) || 100;
-        const offset = parseInt(req.query.offset) || 0;
+        const offset = Math.max(0,parseInt(req.query.offset) || 0);
         const safeLimit = Math.min(Math.max(limit, 1), 500);
+        const conditions=[],params=[];
+        if(req.query.user_id){if(!/^\d+$/.test(req.query.user_id))return res.status(400).json({error:'Invalid user ID.'});conditions.push('a.user_id=?');params.push(req.query.user_id);}
+        for(const [key,op] of [['from','>='],['to','<=']])if(req.query[key]){const date=localDateTime(req.query[key]);if(!date)return res.status(400).json({error:'Invalid date/time filter.'});conditions.push(`a.timestamp ${op} ?`);params.push(date);}
 
         // UPGRADED QUERY: Joins Officials and Residents tables to pull real names
         const query = `
@@ -2398,17 +1805,18 @@ app.get('/api/v1/admin/audit-logs', verifyJWT, roleGuard(['Captain']), async (re
             FROM tbl_AuditLogs a
             LEFT JOIN tbl_BarangayOfficials o ON a.user_id = o.user_id AND a.user_type = 'Official'
             LEFT JOIN tbl_Residents r ON a.user_id = r.resident_id AND a.user_type = 'Resident'
-            ORDER BY a.timestamp DESC
+            ${conditions.length?'WHERE '+conditions.join(' AND '):''}
+            ORDER BY a.timestamp DESC,a.log_id DESC
             LIMIT ? OFFSET ?
         `;
 
-        const [logs] = await db.query(query, [safeLimit, offset]);
+        const [logs] = await db.query(query, [...params,safeLimit, offset]);
 
         // Parse JSON fields
         const formattedLogs = logs.map(log => ({
             ...log,
-            old_value: log.old_value ? JSON.parse(log.old_value) : null,
-            new_value: log.new_value ? JSON.parse(log.new_value) : null
+            old_value: typeof log.old_value==='string'?JSON.parse(log.old_value):log.old_value,
+            new_value: typeof log.new_value==='string'?JSON.parse(log.new_value):log.new_value
         }));
 
         res.status(200).json({
@@ -2417,12 +1825,12 @@ app.get('/api/v1/admin/audit-logs', verifyJWT, roleGuard(['Captain']), async (re
             pagination: { limit: safeLimit, offset: offset }
         });
     } catch (error) {
-        res.status(500).json({ status: 'error', message: error.message });
+        res.status(500).json({status:'error',message:'Unable to complete the operation.'});
     }
 });
 
 // Endpoint 34.6: Delete Official Account (Captain and Captain)
-app.delete('/api/v1/admin/officials/:id', verifyJWT, roleGuard(['Captain']), async (req, res) => {
+app.delete('/api/v1/admin/officials/:id', verifyJWT, roleGuard(['Super Admin']), async (req, res) => {
     try {
         const { id } = req.params;
 
@@ -2452,12 +1860,12 @@ app.delete('/api/v1/admin/officials/:id', verifyJWT, roleGuard(['Captain']), asy
 
         res.status(200).json({ status: 'success', message: 'Official account permanently removed.' });
     } catch (error) {
-        res.status(500).json({ status: 'error', message: error.message });
+        res.status(500).json({status:'error',message:'Unable to complete the operation.'});
     }
 });
 
 // Endpoint 36: View System Settings (Captain Only)
-app.get('/api/v1/admin/settings', verifyJWT, roleGuard(['Captain']), async (req, res) => {
+app.get('/api/v1/admin/settings', verifyJWT, roleGuard(['Super Admin']), async (req, res) => {
     try {
         const query = `
             SELECT setting_id, setting_key, setting_value, description, category, data_type, is_encrypted, last_updated
@@ -2472,12 +1880,12 @@ app.get('/api/v1/admin/settings', verifyJWT, roleGuard(['Captain']), async (req,
             data: settings
         });
     } catch (error) {
-        res.status(500).json({ status: 'error', message: error.message });
+        res.status(500).json({status:'error',message:'Unable to complete the operation.'});
     }
 });
 
 // Backup Endpoints (Restricted to Barangay Captain / Super Admin)
-app.get('/api/v1/admin/backups', verifyJWT, roleGuard(['Captain']), async (req, res) => {
+app.get('/api/v1/admin/backups', verifyJWT, roleGuard(['Super Admin']), async (req, res) => {
     try {
         const { listBackups } = require('./utils/backupRestore');
         res.status(200).json({ status: 'success', data: listBackups() });
@@ -2486,7 +1894,7 @@ app.get('/api/v1/admin/backups', verifyJWT, roleGuard(['Captain']), async (req, 
     }
 });
 
-app.post('/api/v1/admin/backups/create', verifyJWT, roleGuard(['Captain']), async (req, res) => {
+app.post('/api/v1/admin/backups/create', verifyJWT, roleGuard(['Super Admin']), async (req, res) => {
     try {
         const { createBackup } = require('./utils/backupRestore');
         const result = await createBackup();
@@ -2510,11 +1918,11 @@ app.post('/api/v1/admin/backups/create', verifyJWT, roleGuard(['Captain']), asyn
     }
 });
 
-app.get('/api/v1/admin/backups/download/:filename', verifyJWT, roleGuard(['Captain']), (req, res) => {
+app.get('/api/v1/admin/backups/download/:filename', verifyJWT, roleGuard(['Super Admin']), (req, res) => {
     try {
         const { filename } = req.params;
         const backupPath = path.join(__dirname, 'backups', filename);
-        if (!fs.existsSync(backupPath)) {
+        if (!/^backup_[0-9T.Z-]+\.zip$/.test(filename) || !fs.existsSync(backupPath)) {
             return res.status(404).json({ error: 'Backup file not found.' });
         }
         res.download(backupPath, filename);
@@ -2523,8 +1931,13 @@ app.get('/api/v1/admin/backups/download/:filename', verifyJWT, roleGuard(['Capta
     }
 });
 
-app.post('/api/v1/admin/backups/restore/:filename', verifyJWT, roleGuard(['Captain']), async (req, res) => {
+app.post('/api/v1/admin/backups/restore/:filename', verifyJWT, roleGuard(['Super Admin']), async (req, res) => {
+    if(maintenance)return res.status(503).json({error:'Maintenance already underway.'});
+    maintenance=true;let partialFailure=false;
     try {
+        const deadline=Date.now()+15000;
+        while((inFlight>1||backgroundJobs>0)&&Date.now()<deadline)await new Promise(resolve=>setTimeout(resolve,250));
+        if(inFlight>1||backgroundJobs>0)return res.status(409).json({error:'Other operations are still active. Retry restore when the system is idle.'});
         const { filename } = req.params;
         const { restoreBackup } = require('./utils/backupRestore');
         await restoreBackup(filename);
@@ -2543,12 +1956,13 @@ app.post('/api/v1/admin/backups/restore/:filename', verifyJWT, roleGuard(['Capta
 
         res.status(200).json({ status: 'success', message: 'System database and files successfully restored.' });
     } catch (error) {
+        partialFailure=String(error.message).startsWith('Restore did not finish.');
         console.error('[BACKUP RESTORE ERROR]:', error);
         res.status(500).json({ error: error.message });
-    }
+    }finally{if(!partialFailure)maintenance=false;}
 });
 
-app.delete('/api/v1/admin/backups/:filename', verifyJWT, roleGuard(['Captain']), async (req, res) => {
+app.delete('/api/v1/admin/backups/:filename', verifyJWT, roleGuard(['Super Admin']), async (req, res) => {
     try {
         const { filename } = req.params;
         const { deleteBackup } = require('./utils/backupRestore');
@@ -2583,8 +1997,14 @@ const { createBackup, listBackups, deleteBackup } = require('./utils/backupResto
 // Guard to prevent duplicate cron jobs when running behind a load balancer or PM2 cluster
 const shouldRunCron = (process.env.NODE_APP_INSTANCE === undefined || process.env.NODE_APP_INSTANCE === '0') || process.env.RUN_CRON === 'true';
 
+if(shouldRunCron)cron.schedule('*/15 * * * * *',async()=>{
+    if(maintenance)return; backgroundJobs++;
+    try{await processOutbox();}catch(e){console.warn('[EMAIL] Queue worker unavailable:',e.code||e.name);}finally{backgroundJobs--;}
+},{timezone:'Asia/Manila'});
+
 if (shouldRunCron) {
     cron.schedule('0 0 * * *', async () => {
+        if(maintenance)return; backgroundJobs++;
         console.log('[CRON] Starting scheduled daily backup...');
         try {
             const result = await createBackup();
@@ -2601,8 +2021,8 @@ if (shouldRunCron) {
             }
         } catch (error) {
             console.error('[CRON ERROR] Scheduled daily backup failed:', error.message);
-        }
-    });
+        }finally{backgroundJobs--;}
+    },{timezone:'Asia/Manila'});
 } else {
     console.log('[CRON] Scheduled daily backup is disabled on this instance (running in clustered mode).');
 }
@@ -2610,6 +2030,7 @@ if (shouldRunCron) {
 // Auto-Delete Cron: cleanup expired ID proof images (runs every hour)
 if (shouldRunCron) {
     cron.schedule('0 * * * *', async () => {
+        if(maintenance)return; backgroundJobs++;
         try {
             const [rows] = await db.query("SELECT setting_value FROM tbl_SystemSettings WHERE setting_key = 'auto_delete_id_proof_hours'");
             const hours = parseInt(rows[0]?.setting_value || '12', 10);
@@ -2623,9 +2044,9 @@ if (shouldRunCron) {
             for (const resident of residents) {
                 const filePath = path.join(__dirname, 'uploads', resident.id_proof_image);
                 try {
-                    const stat = fs.statSync(filePath);
-                    if (stat.mtime < cutoff) {
-                        fs.unlinkSync(filePath);
+                    const created = await readFileDate(resident.id_proof_image);
+                    if (created < cutoff) {
+                        await deleteStoredFile(resident.id_proof_image);
                         await db.query("UPDATE tbl_Residents SET id_proof_image = NULL WHERE resident_id = ?", [resident.resident_id]);
                         await logAction({
                             user_id: 0, user_type: 'System', table_affected: 'tbl_Residents',
@@ -2644,218 +2065,106 @@ if (shouldRunCron) {
             }
         } catch (err) {
             console.error('[AUTO-DELETE CRON] Error:', err.message);
-        }
-    });
+        }finally{backgroundJobs--;}
+    },{timezone:'Asia/Manila'});
 }
-
-// Startup migrations: ensure schema is up-to-date
-// NOTE: rejection_reason columns are NOT in the PDF schema for tbl_Residents or tbl_Announcements.
-// Rejection reasons are stored in tbl_AuditLogs.new_value JSON instead (zero schema changes).
-(async () => {
-    try {
-        await db.query(`ALTER TABLE tbl_Announcements MODIFY COLUMN status ENUM('Draft','Pending Approval','Published','Archived') DEFAULT 'Draft'`);
-    } catch (e) { if (e.code !== 'ER_DUP_FIELDNAME') console.error('[MIGRATION]', e.message); }
-    try {
-        const [columns] = await db.query("SHOW COLUMNS FROM tbl_Residents LIKE 'require_password_change'");
-        if (columns.length === 0) {
-            await db.query("ALTER TABLE tbl_Residents ADD COLUMN require_password_change TINYINT(1) DEFAULT 0");
-            console.log("✅ Migrated tbl_Residents: added require_password_change column.");
-        }
-    } catch (e) { console.error('[MIGRATION tbl_Residents]', e.message); }
-
-    // Check if live DB schema matches server/schema.sql (XAMPP database synchronization verification)
-    try {
-        const { verifySchema } = require('./utils/schemaChecker');
-        await verifySchema(db);
-    } catch (e) { console.error('[SCHEMA CHECK ERROR]', e.message); }
-})();
 
 // ==========================================
 // WALK-IN SYSTEM INTEGRATION
 // ==========================================
 
 // Endpoint: Quick Register Resident (Admin, Captain, Secretary)
-app.post('/api/v1/admin/residents/quick-register', verifyJWT, roleGuard(['Admin', 'Captain', 'Secretary']), upload.single('id_proof_image'), async (req, res) => {
-    try {
-        const {
-            first_name, middle_name, last_name, date_of_birth,
-            civil_status, address_street, email_address, contact_number
-        } = req.body;
-
-        if (!first_name || !last_name || !date_of_birth || !civil_status || !address_street || !email_address || !contact_number) {
-            return res.status(400).json({ error: 'All required fields must be provided.' });
-        }
-
-        // Check for uploaded ID proof
-        if (!req.file || !req.file.buffer) {
-            return res.status(400).json({ error: 'Official ID proof image is required.' });
-        }
-
-        const [existing] = await db.query('SELECT resident_id FROM tbl_Residents WHERE email_address = ?', [email_address]);
-
-        if (existing && existing.length > 0) {
-            return res.status(400).json({ error: 'Email address is already registered.' });
-        }
-
-        // Process ID proof file
-        const idFile = req.file;
-        let ext = '.bin';
-        if (idFile.mimetype === 'image/jpeg') ext = '.jpg';
-        else if (idFile.mimetype === 'image/png') ext = '.png';
-        else if (idFile.mimetype === 'application/pdf') ext = '.pdf';
-
-        const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
-        const savedFilename = `idproof_reg_${uniqueSuffix}${ext}.enc`;
-
-        // Encrypt and save to the vault
-        encryptAndSaveFile(idFile.buffer, savedFilename);
-
-        // Generate temporary password
-        const tempPassword = `Welcome${last_name.replace(/\s+/g, '')}${new Date(date_of_birth).getFullYear()}!`;
-        const hashedPassword = hashPassword(tempPassword);
-        const encryptedContact = encryptData(contact_number);
-
-        const insertQuery = `
-            INSERT INTO tbl_Residents 
-            (first_name, middle_name, last_name, date_of_birth, civil_status, address_street, email_address, contact_number, password_hash, id_proof_image, account_status, require_password_change)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Active', 1)
-        `;
-
-        const [result] = await db.query(insertQuery, [
-            first_name, middle_name || null, last_name, date_of_birth,
-            civil_status, address_street, email_address, encryptedContact, hashedPassword, savedFilename
-        ]);
-
-        // Audit Log
-        await logAction({
-            user_id: req.user.id,
-            user_type: 'Official',
-            table_affected: 'tbl_Residents',
-            record_id: result.insertId,
-            action_type: 'QUICK_REGISTER_RESIDENT',
-            old_value: null,
-            new_value: { first_name, last_name, email_address },
-            ip_address: req.ip
-        });
-
-        res.status(201).json({
-            status: 'success',
-            message: 'Resident registered successfully.',
-            resident_id: result.insertId,
-            temp_password: tempPassword
-        });
-
-    } catch (error) {
-        console.error("[QUICK REGISTER ERROR]:", error);
-        res.status(500).json({ status: 'error', message: error.message });
-    }
+app.post('/api/v1/admin/residents/quick-register',verifyJWT,roleGuard(['Admin','Captain','Secretary']),upload.single('id_proof_image'),validateFiles,async(req,res)=>{
+    try{
+        if(!req.file?.buffer)return res.status(400).json({error:'Official ID proof is required.'});
+        const result=await createResident(req.body,{file:req.file,actor:req.user.id,ip:req.ip,status:'Active',temporary:true,action:'QUICK_REGISTER_RESIDENT'});
+        res.status(201).json({status:'success',message:'Resident registered successfully.',...result});
+    }catch(e){res.status(e instanceof ResidentError?e.status:500).json({error:e instanceof ResidentError?e.message:'Unable to register resident. Verify details and retry.'});}
 });
-
 // Endpoint: Submit Walk-In Request (Admin, Captain, Secretary)
-app.post('/api/v1/admin/walkin-request', verifyJWT, roleGuard(['Admin', 'Captain', 'Secretary']), upload.fields([
-    { name: 'supporting_docs', maxCount: 5 }
-]), async (req, res) => {
+app.post('/api/v1/admin/walkin-request',verifyJWT,roleGuard(['Admin','Captain','Secretary']),upload.fields([{name:'supporting_docs',maxCount:5}]),validateFiles,async(req,res)=>{
+    try{
+        const result=await createRequest({residentId:req.body.resident_id,docTypeId:req.body.doc_type_id,purpose:req.body.purpose,files:req.files,actor:req.user.id,ip:req.ip,walkIn:true});
+        res.status(201).json({status:'success',message:'Walk-in request registered.',...result});
+        try{
+            const [rows]=await db.execute('SELECT email_address FROM tbl_Residents WHERE resident_id=?',[req.body.resident_id]);
+            if(rows[0])await sendEmail(rows[0].email_address,'Walk-in document request registered','Your request '+result.reference_no+' is now '+result.request_status+'. Sign in for details.');
+        }catch{console.warn('[Notification] Walk-in email could not be queued.');}
+    }catch(e){res.status(e instanceof RequestError?e.status:500).json({error:e instanceof RequestError?e.message:'Unable to submit walk-in request. Check the resident and document details.'});}
+});
+
+app.put('/api/v1/admin/requests/:id/revoke',verifyJWT,roleGuard(['Super Admin']),async(req,res)=>{
+    const reason=String(req.body.reason||'').trim();
+    if(!reason)return res.status(400).json({error:'A revocation reason is required.'});
+    const conn=await db.getConnection();
+    try{
+        await conn.beginTransaction();
+        const [result]=await conn.execute("UPDATE tbl_Requests SET request_status='Cancelled',rejection_reason=? WHERE request_id=? AND request_status='Issued'",[reason,req.params.id]);
+        if(!result.affectedRows){await conn.rollback();return res.status(409).json({error:'Only issued documents can be revoked.'});}
+        await conn.execute("INSERT INTO tbl_AuditLogs (user_id,user_type,table_affected,record_id,action_type,new_value,ip_address) VALUES (?,'Official','tbl_Requests',?,'DOCUMENT_REVOKED',?,?)",[req.user.id,req.params.id,JSON.stringify({reason}),req.ip]);
+        await conn.commit();res.json({status:'success'});
+    }catch(e){await conn.rollback();res.status(500).json({error:'Revocation failed.'});}finally{conn.release();}
+});
+app.get('/api/v1/admin/requests/:id/history',verifyJWT,roleGuard(['Admin','Captain','Secretary','Treasurer']),async(req,res)=>{
+    const [requests]=await db.execute('SELECT request_id, resident_id, date_requested, request_status, rejection_reason FROM tbl_Requests WHERE request_id=?',[req.params.id]);
+    if(!requests.length)return res.status(404).json({error:'Request not found.'});
+    const [events]=await db.execute(`SELECT a.log_id,a.user_id,a.user_type,a.action_type,a.old_value,a.new_value,a.timestamp,o.full_name AS official_name FROM tbl_AuditLogs a LEFT JOIN tbl_BarangayOfficials o ON a.user_type='Official' AND a.user_id=o.user_id WHERE a.table_affected='tbl_Requests' AND a.record_id=? ORDER BY a.timestamp,a.log_id`,[req.params.id]);
+    res.json({data:{request:requests[0],events:events.map(e=>({...e,old_value:typeof e.old_value==='string'?JSON.parse(e.old_value):e.old_value,new_value:typeof e.new_value==='string'?JSON.parse(e.new_value):e.new_value}))}});
+});
+app.get('/api/v1/residents/me/notifications',verifyJWT,roleGuard(['Resident']),async(req,res)=>{
+    const [[announcements],[updates]]=await Promise.all([
+        db.execute("SELECT announcement_id,title,content_body,date_posted FROM tbl_Announcements WHERE status='Published' AND target_audience IN ('All','Residents') AND date_posted<=NOW() AND (expiry_date IS NULL OR expiry_date>NOW()) ORDER BY is_pinned DESC,date_posted DESC LIMIT 100"),
+        db.execute("SELECT a.log_id,r.reference_no,a.new_value,a.timestamp FROM tbl_AuditLogs a JOIN tbl_Requests r ON r.request_id=a.record_id WHERE a.table_affected='tbl_Requests' AND a.action_type IN ('STATUS_CHANGE','DOCUMENT_REVOKED') AND r.resident_id=? ORDER BY a.timestamp DESC,a.log_id DESC LIMIT 100",[req.user.id])
+    ]);res.json({data:{announcements,updates:updates.map(u=>({...u,new_value:typeof u.new_value==='string'?JSON.parse(u.new_value):u.new_value}))}});
+});
+app.put('/api/v1/requests/:id/cancel',verifyJWT,roleGuard(['Resident']),async(req,res)=>{
+    try{await transition({id:req.params.id,from:['Pending','For Verification','For Payment'],to:'Cancelled',actor:req.user.id,userType:'Resident',ip:req.ip,reason:'Cancelled by resident'});res.json({message:'Request cancelled.'});}
+    catch(e){res.status(e.status||500).json({error:e instanceof DocumentError?e.message:'Unable to cancel the request.'});}
+});
+app.get('/api/v1/admin/analytics',verifyJWT,roleGuard(['Admin','Captain','Secretary','Treasurer']),async(req,res)=>{
+    let range;try{range=dateRange(req.query.from,req.query.to);}catch(e){return res.status(400).json({error:e.message});}
+    const filter='r.date_requested >= ? AND r.date_requested < DATE_ADD(?, INTERVAL 1 DAY)';
+    const [[status],[monthly],[kpi],[demographics],[services]]=await Promise.all([
+        db.execute(`SELECT request_status AS name,COUNT(*) AS value FROM tbl_Requests r WHERE ${filter} GROUP BY request_status`,range),
+        db.execute(`SELECT DATE_FORMAT(date_requested,'%Y-%m') AS name,COUNT(*) AS value FROM tbl_Requests r WHERE ${filter} GROUP BY name ORDER BY name`,range),
+        db.execute(`SELECT COUNT(*) AS total, AVG(CASE WHEN request_status='Issued' THEN TIMESTAMPDIFF(MINUTE,date_requested,pickup_date)/60.0 END) AS avg_hours, SUM(CASE WHEN request_status='Issued' THEN 1 ELSE 0 END) AS issued FROM tbl_Requests r WHERE ${filter}`,range),
+        db.execute(`SELECT CASE WHEN TIMESTAMPDIFF(YEAR,date_of_birth,CURDATE())<18 THEN 'Under 18' WHEN TIMESTAMPDIFF(YEAR,date_of_birth,CURDATE())<30 THEN '18-29' WHEN TIMESTAMPDIFF(YEAR,date_of_birth,CURDATE())<60 THEN '30-59' ELSE '60+' END AS name,COUNT(*) AS value FROM tbl_Residents WHERE account_status='Active' GROUP BY name`),
+        db.execute(`SELECT d.type_name AS name,COUNT(*) AS value FROM tbl_Requests r JOIN tbl_DocumentTypes d ON r.doc_type_id=d.doc_type_id WHERE ${filter} GROUP BY d.type_name ORDER BY value DESC`,range)
+    ]);
+    res.json({data:{status,monthly,kpi:kpi[0],demographics,services}});
+});
+app.use('/api/v1/admin/data', require('./services/dataTransferRouter'));
+app.use('/api', (req,res) => res.status(404).json({error:'API endpoint not found.'}));
+const dist = path.join(__dirname,'..','client','dist');
+if (process.env.ESERBISYO_DEV_FRONTEND !== '1' && fs.existsSync(path.join(dist,'index.html'))) {
+    app.use(express.static(dist,{setHeaders(res,file){
+        if(file.endsWith('.html'))res.setHeader('Cache-Control','no-store');
+        else if(path.basename(path.dirname(file))==='assets')res.setHeader('Cache-Control','public, max-age=31536000, immutable');
+    }}));
+    app.get('/{*splat}', (req,res)=>{
+        if(req.path.startsWith('/assets/'))return res.sendStatus(404);
+        res.set('Cache-Control','no-store').sendFile(path.join(dist,'index.html'));
+    });
+}
+app.use((err,req,res,next) => {
+    if (res.headersSent) return next(err);
+    console.error('[Request error]',err.code || err.name);
+    res.status(err.status === 400 || err.name === 'MulterError' ? 400 : 500).json({error:'Unable to process request.'});
+});
+async function start() {
     try {
-        const { resident_id, doc_type_id, purpose } = req.body;
-        const official_id = req.user.id;
-
-        if (!resident_id || !doc_type_id || !purpose) {
-            return res.status(400).json({ status: 'error', message: 'resident_id, doc_type_id, and purpose are required.' });
-        }
-
-        // Active Request Constraint (5.2)
-        const [existingActive] = await db.query(`
-            SELECT request_id FROM tbl_Requests 
-            WHERE resident_id = ? AND doc_type_id = ? 
-            AND request_status IN ('Pending', 'For Verification', 'For Payment', 'Processing', 'Ready for Pickup')
-        `, [resident_id, doc_type_id]);
-
-        if (existingActive.length > 0) {
-            return res.status(403).json({
-                status: 'error',
-                message: 'This resident already has an active request for this document type.'
-            });
-        }
-
-        // Get resident details
-        const [residentRows] = await db.query('SELECT first_name, last_name, email_address FROM tbl_Residents WHERE resident_id = ?', [resident_id]);
-        if (residentRows.length === 0) {
-            return res.status(404).json({ status: 'error', message: 'Resident not found.' });
-        }
-        const resident = residentRows[0];
-
-        // Generate Reference Number (WLK prefix for walk-ins)
-        const dateString = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-        const randomStr = Math.floor(1000 + Math.random() * 9000);
-        const reference_no = `WLK-${dateString}-${randomStr}`;
-
-        // Process Supporting Documents
-        if (req.files && req.files['supporting_docs']) {
-            req.files['supporting_docs'].forEach((file, index) => {
-                if (file.buffer) {
-                    const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
-                    let ext = '.bin';
-                    if (file.mimetype === 'image/jpeg') ext = '.jpg';
-                    else if (file.mimetype === 'image/png') ext = '.png';
-                    else if (file.mimetype === 'application/pdf') ext = '.pdf';
-
-                    const savedSupportName = `support_${reference_no}_${index}_${uniqueSuffix}${ext}.enc`;
-                    encryptAndSaveFile(file.buffer, savedSupportName);
-                }
-            });
-        }
-
-        const initialStatus = 'For Payment'; // Always For Payment to Treasurer
-
-        // Insert request
-        const insertRequestQuery = `
-            INSERT INTO tbl_Requests (resident_id, doc_type_id, reference_no, purpose, request_status, processed_by)
-            VALUES (?, ?, ?, ?, ?, ?)
-        `;
-        const [result] = await db.query(insertRequestQuery, [resident_id, doc_type_id, reference_no, purpose, initialStatus, official_id]);
-        const requestId = result.insertId;
-
-        // Log request status change
-        await logStatusChange(official_id, 'Official', 'tbl_Requests', requestId, 'Pending', initialStatus, req.ip);
-
-        // Send Email notification
-        try {
-            const [docTypeRows] = await db.query('SELECT type_name, base_fee FROM tbl_DocumentTypes WHERE doc_type_id = ?', [doc_type_id]);
-            if (docTypeRows.length > 0) {
-                const { type_name, base_fee } = docTypeRows[0];
-                const isJobseeker = purpose && purpose.includes('[FIRST-TIME JOBSEEKER]');
-                const isFree = Number(base_fee) === 0;
-
-                let emailSubject = `Walk-in Document Request Registered - #${reference_no}`;
-                let emailHtml = '';
-                
-                if (isJobseeker) {
-                    emailHtml = `Hi ${resident.first_name},<br/><br/>A walk-in request for <b>${type_name}</b> (Reference No: <b>${reference_no}</b>) has been registered.<br/><br/>Under the First-Time Jobseekers Assistance Act (RA 11261), your document is <b>exempted from fees</b>. Please verify your original signed Oath/Agreement at the Treasurer's desk to clear your document for processing.<br/><br/>Thank you!`;
-                } else if (isFree) {
-                    emailHtml = `Hi ${resident.first_name},<br/><br/>A walk-in request for <b>${type_name}</b> (Reference No: <b>${reference_no}</b>) has been registered.<br/><br/>This document is <b>free of charge</b>. Please head to the Treasurer's desk with your reference number to clear it for processing.<br/><br/>Thank you!`;
-                } else {
-                    emailHtml = `Hi ${resident.first_name},<br/><br/>A walk-in request for <b>${type_name}</b> (Reference No: <b>${reference_no}</b>) has been registered.<br/><br/>To proceed with document processing, please pay the fee of <b>PHP ${base_fee}</b> at the Barangay Treasurer's office.<br/><br/>Thank you!`;
-                }
-                await sendEmail(resident.email_address, emailSubject, emailHtml);
-            }
-        } catch (emailErr) {
-            console.error("Failed to send walk-in email", emailErr);
-        }
-
-        res.status(201).json({
-            status: 'success',
-            message: `Walk-in request created successfully. Status: ${initialStatus}`,
-            reference_no,
-            request_id: Number(requestId)
-        });
-
-    } catch (error) {
-        console.error("[WALK-IN REQUEST ERROR]:", error);
-        res.status(500).json({ status: 'error', message: error.message });
+        await require('./config/xampp').verifyXamppConnection(db);
+        await db.query('SELECT file_id FROM tbl_StoredFiles LIMIT 0');
+        const mail=emailConfiguration();
+        if(mail.ready)console.log('[EMAIL] Brevo transactional API configured; encrypted outbox active.');
+        else console.warn('[EMAIL] Brevo delivery '+(mail.enabled?'not configured; check '+mail.issues.join(', '):'disabled in server/.env')+'.');
+        const server = app.listen(PORT,'127.0.0.1',()=>console.log('[OK] E-Serbisyo listening on port '+PORT));
+        const stop=()=>{liveUpdates.close();server.close(()=>db.end().finally(()=>process.exit(0)));};
+        process.on('SIGINT',stop); process.on('SIGTERM',stop);
+    } catch(e) {
+        console.error('[Startup] Database unavailable or migrations required:', e.code || e.message);
+        await db.end(); process.exit(1);
     }
-});
-
-// Start the server
-app.listen(PORT, '0.0.0.0', () => {
-    console.log(`🚀 E-Serbisyo Server is running on http://0.0.0.0:${PORT}`);
-});
+}
+if (require.main === module) start();
+module.exports=app;

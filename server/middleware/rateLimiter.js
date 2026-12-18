@@ -29,9 +29,7 @@ function createRateLimiter(limiterName, options = {}) {
             return `user_${req.user.id}`;
         }
         // Fallback to IP address (checks headers for Cloudflare / reverse proxy)
-        return req.headers['cf-connecting-ip'] || 
-               req.headers['x-forwarded-for'] || 
-               req.ip || 
+        return req.ip ||
                req.socket.remoteAddress;
     };
 
@@ -48,7 +46,7 @@ function createRateLimiter(limiterName, options = {}) {
         }
     }, windowMs);
 
-    return (req, res, next) => {
+    return async (req, res, next) => {
         // Bypass checks
         if (bypass(req)) {
             return next();
@@ -78,6 +76,7 @@ function createRateLimiter(limiterName, options = {}) {
 
             // Log rate limit breach in console for administrators to see
             console.warn(`[RATE LIMIT EXCEEDED] Limiter: ${limiterName}, Key: ${key}, Path: ${req.originalUrl || req.path}, Client: ${req.headers['user-agent'] || 'unknown'}`);
+            if(limiterName==='auth'||(limiterName==='general'&&req.originalUrl?.split('?')[0]==='/api/v1/auth/login'))await require('../utils/auditLogger').logAction({user_id:0,user_type:'System',table_affected:'auth',action_type:'LOGIN_RATE_LIMITED',ip_address:req.ip});
 
             return res.status(429).json({
                 status: 'error',
@@ -117,7 +116,7 @@ const generalLimiter = createRateLimiter('general', {
     useUserId: true,
     bypass: (req) => {
         const path = req.originalUrl || req.path || '';
-        return path.includes('/api/v1/health') || path.includes('/api/v1/health/db');
+        return ['/api/v1/health','/api/v1/health/db','/api/v1/public/announcements','/api/v1/public/settings','/api/v1/public/document-types'].includes(path.split('?')[0]);
     }
 });
 
@@ -169,7 +168,9 @@ const adminLimiter = createRateLimiter('admin_actions', {
     useUserId: true
 });
 
+const publicReadLimiter = createRateLimiter('public_read',{windowMs:15*60*1000,max:1000,useUserId:false});
 module.exports = {
+    publicReadLimiter,
     generalLimiter,
     authLimiter,
     registerLimiter,

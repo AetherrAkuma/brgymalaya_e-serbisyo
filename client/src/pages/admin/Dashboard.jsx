@@ -5,10 +5,11 @@ import {
   TableContainer, TableHead, TableRow, TextField, MenuItem, InputAdornment, Divider, IconButton
 } from '@mui/material';
 import { useNavigate } from 'react-router-dom';
+import MeasuredChart from '../../components/MeasuredChart';
 
 // Recharts for Data Visualization
 import { 
-  PieChart, Pie, Cell, Tooltip as ChartTooltip, Legend, ResponsiveContainer, 
+  PieChart, Pie, Cell, Tooltip as ChartTooltip, Legend,
   AreaChart, Area, XAxis, YAxis, CartesianGrid, BarChart, Bar 
 } from 'recharts';
 
@@ -219,7 +220,7 @@ export default function Dashboard() {
       link.click();
       link.parentNode.removeChild(link);
       showSnackbar("PDF generated successfully.", "success");
-    } catch (err) { 
+    } catch {
       showSnackbar("Failed to generate PDF. Check Cap signature config.", "error"); 
     } finally { 
       setVerifyingAction(false); 
@@ -278,7 +279,7 @@ export default function Dashboard() {
   // --- 1. TREASURER CUSTOMIZED VIEW ---
   // =========================================================================
   const renderTreasurerView = () => (
-    <Box sx={{ maxWidth: 1400, mx: 'auto', p: 3, animation: 'fadeIn 0.5s ease-out', width: '100%', boxSizing: 'border-box' }}>
+    <Box sx={{ maxWidth: 1400, mx: 'auto', p:{xs:0,sm:2}, minWidth:0, animation: 'fadeIn 0.5s ease-out', width: '100%', boxSizing: 'border-box' }}>
       {/* Header */}
       <Box sx={{ mb: 2.5, display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end' }}>
         <Box>
@@ -366,8 +367,8 @@ export default function Dashboard() {
               Daily transaction volume tracking over the last 7 active calendar days.
             </Typography>
             <Box sx={{ display: 'flex', flexDirection: { xs: 'column', md: 'row' }, gap: 2 }}>
-              <Box sx={{ flex: 1.8, height: 200 }}>
-                <ResponsiveContainer width="100%" height="100%">
+              <Box sx={{ flex:{xs:"none",md:1.8},height:200,minWidth:0 }}>
+                <MeasuredChart height="100%">
                   <AreaChart data={trendData} margin={{ top: 10, right: 10, left: -25, bottom: 0 }}>
                     <defs>
                       <linearGradient id="colorCount" x1="0" y1="0" x2="0" y2="1">
@@ -381,11 +382,11 @@ export default function Dashboard() {
                     <ChartTooltip contentStyle={{ borderRadius: '8px', border: 'none', fontSize: 11 }} />
                     <Area type="monotone" dataKey="count" stroke="#10b981" strokeWidth={3} fill="url(#colorCount)" />
                   </AreaChart>
-                </ResponsiveContainer>
+                </MeasuredChart>
               </Box>
-              <Box sx={{ flex: 1.2, height: 200 }}>
+              <Box sx={{ flex:{xs:"none",md:1.2},height:200,minWidth:0 }}>
                 <Typography variant="caption" fontWeight="bold" color="text.secondary" display="block" sx={{ mb: 0.5, textTransform: 'uppercase' }}>Income Share</Typography>
-                <ResponsiveContainer width="100%" height="90%">
+                <MeasuredChart height="90%">
                   <PieChart>
                     <Pie data={documentDemand} cx="50%" cy="50%" innerRadius="35%" outerRadius="65%" paddingAngle={2} dataKey="value" stroke="none">
                       {documentDemand.map((entry, index) => <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />)}
@@ -393,7 +394,7 @@ export default function Dashboard() {
                     <ChartTooltip wrapperStyle={{ fontSize: '10px' }} />
                     <Legend verticalAlign="bottom" height={24} iconType="circle" wrapperStyle={{ fontSize: '9px' }} />
                   </PieChart>
-                </ResponsiveContainer>
+                </MeasuredChart>
               </Box>
             </Box>
           </Paper>
@@ -612,7 +613,7 @@ export default function Dashboard() {
                     <TableCell sx={{ py: 1.5, fontSize: '0.85rem' }}>{payment.reference_no}</TableCell>
                     <TableCell sx={{ py: 1.5, fontSize: '0.85rem' }}>{payment.payor_name}</TableCell>
                     <TableCell sx={{ py: 1.5, fontSize: '0.85rem' }}>{payment.type_name}</TableCell>
-                    <TableCell sx={{ py: 1.5, fontSize: '0.85rem' }}>{new Date(payment.payment_date).toLocaleDateString()}</TableCell>
+                    <TableCell sx={{ py: 1.5, fontSize: '0.85rem' }}>{new Date(payment.payment_date).toLocaleDateString('en-PH', {timeZone:'Asia/Manila'})}</TableCell>
                     <TableCell align="right" sx={{ fontWeight: 'bold', py: 1.5, fontSize: '0.85rem' }}>
                       ₱{Number(payment.amount_paid).toFixed(2)}
                     </TableCell>
@@ -644,7 +645,7 @@ export default function Dashboard() {
     const selectedPendingReq = pendingVerifications.find(r => r.request_id === selectedPendingReqId);
 
     return (
-      <Box sx={{ maxWidth: 1400, mx: 'auto', p: 3, animation: 'fadeIn 0.5s ease-out', width: '100%', boxSizing: 'border-box' }}>
+      <Box sx={{ maxWidth: 1400, mx: 'auto', p:{xs:0,sm:2}, minWidth:0, animation: 'fadeIn 0.5s ease-out', width: '100%', boxSizing: 'border-box' }}>
         {/* Header */}
         <Box sx={{ mb: 2, display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end' }}>
           <Box>
@@ -727,9 +728,9 @@ export default function Dashboard() {
                 Visual overview of requests and bottlenecks.
               </Typography>
               <Box sx={{ display: 'flex', flexDirection: { xs: 'column', md: 'row' }, gap: 2 }}>
-                <Box sx={{ flex: 1.5, height: 180 }}>
+                <Box sx={{ flex:{xs:'none',md:1.5},height:180,minWidth:0 }}>
                   <Typography variant="caption" fontWeight="bold" color="text.secondary" display="block" sx={{ mb: 0.5, textTransform: 'uppercase' }}>7-DAY REQUEST VOLUME</Typography>
-                  <ResponsiveContainer width="100%" height="90%">
+                  <MeasuredChart height="90%">
                     <AreaChart data={trendData} margin={{ top: 5, right: 10, left: -25, bottom: 0 }}>
                       <defs>
                         <linearGradient id="colorCountSec" x1="0" y1="0" x2="0" y2="1">
@@ -743,11 +744,11 @@ export default function Dashboard() {
                       <ChartTooltip contentStyle={{ borderRadius: '8px', border: 'none', fontSize: 11 }} />
                       <Area type="monotone" dataKey="count" stroke="#6366f1" strokeWidth={3} fill="url(#colorCountSec)" />
                     </AreaChart>
-                  </ResponsiveContainer>
+                  </MeasuredChart>
                 </Box>
-                <Box sx={{ flex: 1.2, height: 180 }}>
+                <Box sx={{ flex:{xs:'none',md:1.2},height:180,minWidth:0 }}>
                   <Typography variant="caption" fontWeight="bold" color="text.secondary" display="block" sx={{ mb: 0.5, textTransform: 'uppercase' }}>Fulfillment Queue</Typography>
-                  <ResponsiveContainer width="100%" height="90%">
+                  <MeasuredChart height="90%">
                     <BarChart data={[{name: 'Queue', Pending: stats.pending, 'Printing': stats.processing, 'Ready': stats.ready}]} margin={{ top: 10, right: 10, left: -25, bottom: 0 }}>
                       <XAxis dataKey="name" hide />
                       <YAxis hide />
@@ -757,7 +758,7 @@ export default function Dashboard() {
                       <Bar dataKey="Printing" fill="#4f46e5" barSize={25} radius={[3,3,0,0]} />
                       <Bar dataKey="Ready" fill="#059669" barSize={25} radius={[3,3,0,0]} />
                     </BarChart>
-                  </ResponsiveContainer>
+                  </MeasuredChart>
                 </Box>
               </Box>
             </Paper>
@@ -1165,10 +1166,10 @@ export default function Dashboard() {
   // --- 3. STANDARD ADMIN / SECRETARY VIEW ---
   // =========================================================================
   const renderStandardView = () => (
-    <Box sx={{ maxWidth: 1400, mx: 'auto', p: 3, animation: 'fadeIn 0.5s ease-out', width: '100%', boxSizing: 'border-box' }}>
+    <Box sx={{ maxWidth: 1400, mx: 'auto', p:{xs:0,sm:2}, minWidth:0, animation: 'fadeIn 0.5s ease-out', width: '100%', boxSizing: 'border-box' }}>
       
       {/* HEADER SECTION */}
-      <Box sx={{ mb: 4, display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end' }}>
+      <Box sx={{ mb:4,display:'flex',flexDirection:{xs:'column',sm:'row'},gap:2,justifyContent:'space-between',alignItems:{xs:'flex-start',sm:'flex-end'} }}>
         <Box>
           <Typography variant="h4" fontWeight="900" color="#0f172a" gutterBottom>
             Overview Dashboard
@@ -1239,8 +1240,8 @@ export default function Dashboard() {
 
       {/* STATISTICS & CHARTS */}
       <Paper elevation={0} sx={{ 
-        p: 4, 
-        borderRadius: 4, 
+        p:{xs:2,sm:4},
+        borderRadius:4,
         border: '1px solid #e2e8f0', 
         bgcolor: 'white', 
         mb: 5,
@@ -1264,7 +1265,7 @@ export default function Dashboard() {
           <Box sx={{ flex: 2, bgcolor: '#f8fafc', p: 3, borderRadius: 3, border: '1px solid #e2e8f0', minHeight: 320, minWidth: 0 }}>
             <Typography variant="subtitle2" fontWeight="800" color="text.secondary" gutterBottom>7-DAY REQUEST VOLUME</Typography>
             <Box sx={{ height: 250, width: '100%', mt: 2, minWidth: 0 }}>
-              <ResponsiveContainer width="100%" height="100%" minWidth={0}>
+              <MeasuredChart height="100%">
                 <AreaChart data={trendData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
                   <defs>
                     <linearGradient id="colorCountStandard" x1="0" y1="0" x2="0" y2="1">
@@ -1278,7 +1279,7 @@ export default function Dashboard() {
                   <ChartTooltip contentStyle={{ borderRadius: '8px', border: 'none' }} />
                   <Area type="monotone" dataKey="count" stroke="#3b82f6" strokeWidth={4} fill="url(#colorCountStandard)" />
                 </AreaChart>
-              </ResponsiveContainer>
+              </MeasuredChart>
             </Box>
           </Box>
 
@@ -1286,7 +1287,7 @@ export default function Dashboard() {
           <Box sx={{ flex: 1, bgcolor: '#f8fafc', p: 3, borderRadius: 3, border: '1px solid #e2e8f0', minHeight: 320, minWidth: 0 }}>
             <Typography variant="subtitle2" fontWeight="800" color="text.secondary" gutterBottom>DOCUMENT DEMAND</Typography>
             <Box sx={{ height: 250, width: '100%', mt: 2, minWidth: 0 }}>
-              <ResponsiveContainer width="100%" height="100%" minWidth={0}>
+              <MeasuredChart height="100%">
                 <PieChart>
                   <Pie data={documentDemand} cx="50%" cy="50%" innerRadius="50%" outerRadius="80%" paddingAngle={3} dataKey="value" stroke="none">
                     {documentDemand.map((entry, index) => <Cell key={`cell-${index}`} fill={ADMIN_COLORS[index % ADMIN_COLORS.length]} />)}
@@ -1294,7 +1295,7 @@ export default function Dashboard() {
                   <ChartTooltip />
                   <Legend verticalAlign="bottom" height={30} iconType="circle" wrapperStyle={{ fontSize: '11px' }} />
                 </PieChart>
-              </ResponsiveContainer>
+              </MeasuredChart>
             </Box>
           </Box>
 
@@ -1302,7 +1303,7 @@ export default function Dashboard() {
           <Box sx={{ flex: 1.5, bgcolor: '#f8fafc', p: 3, borderRadius: 3, border: '1px solid #e2e8f0', minHeight: 320, minWidth: 0 }}>
             <Typography variant="subtitle2" fontWeight="800" color="text.secondary" gutterBottom>WORKFLOW BOTTLENECKS</Typography>
             <Box sx={{ height: 250, width: '100%', mt: 2, minWidth: 0 }}>
-              <ResponsiveContainer width="100%" height="100%" minWidth={0}>
+              <MeasuredChart height="100%">
                 <BarChart layout="vertical" data={[{name: 'Queue', Pending: stats.pending, 'For Payment': stats.forPayment, Processing: stats.processing}]} margin={{ top: 30, right: 30, left: -20, bottom: 20 }}>
                   <XAxis type="number" hide />
                   <YAxis dataKey="name" type="category" hide />
@@ -1312,7 +1313,7 @@ export default function Dashboard() {
                   <Bar dataKey="For Payment" stackId="a" fill="#3b82f6" barSize={40} />
                   <Bar dataKey="Processing" stackId="a" fill="#10b981" barSize={40} radius={[0,6,6,0]} />
                 </BarChart>
-              </ResponsiveContainer>
+              </MeasuredChart>
             </Box>
           </Box>
         </Box>

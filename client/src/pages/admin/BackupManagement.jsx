@@ -44,7 +44,7 @@ export default function BackupManagement() {
     setActionLoading(true);
     setMsg(null);
     try {
-      const res = await api.post('/admin/backups/create');
+      const res = await api.post('/admin/backups/create',{}, {timeout:300000});
       setMsg({ type: 'success', text: res.data.message || 'Backup created successfully.' });
       fetchBackups();
     } catch (err) {
@@ -59,7 +59,7 @@ export default function BackupManagement() {
     setMsg(null);
     try {
       const res = await api.get(`/admin/backups/download/${filename}`, {
-        responseType: 'blob'
+        responseType: 'blob',timeout:300000
       });
       const url = window.URL.createObjectURL(new Blob([res.data]));
       const link = document.createElement('a');
@@ -111,10 +111,10 @@ export default function BackupManagement() {
     setActionLoading(true);
     setMsg(null);
     try {
-      await api.post(`/admin/backups/restore/${selectedBackup.filename}`);
+      await api.post(`/admin/backups/restore/${selectedBackup.filename}`,{}, {timeout:300000});
       setMsg({ 
         type: 'success', 
-        text: `System successfully restored to backup version: ${selectedBackup.filename}. All data has been synchronized.` 
+        text: `Restored database and archived files from ${selectedBackup.filename}. Verify the restored records before resuming operations.`
       });
       fetchBackups();
     } catch (err) {
@@ -166,7 +166,7 @@ export default function BackupManagement() {
 
       {/* --- STATISTICS CARDS --- */}
       <Grid container spacing={3} sx={{ mb: 4 }}>
-        <Grid item xs={12} md={4}>
+        <Grid size={{xs:12,md:4}}>
           <Card sx={{ border: '1px solid #e2e8f0', borderRadius: 3, boxShadow: 'none' }}>
             <CardContent>
               <Typography variant="subtitle2" color="text.secondary" fontWeight="bold">TOTAL BACKUPS SAVED</Typography>
@@ -174,7 +174,7 @@ export default function BackupManagement() {
             </CardContent>
           </Card>
         </Grid>
-        <Grid item xs={12} md={4}>
+        <Grid size={{xs:12,md:4}}>
           <Card sx={{ border: '1px solid #e2e8f0', borderRadius: 3, boxShadow: 'none' }}>
             <CardContent>
               <Typography variant="subtitle2" color="text.secondary" fontWeight="bold">TOTAL STORAGE USED</Typography>
@@ -182,7 +182,7 @@ export default function BackupManagement() {
             </CardContent>
           </Card>
         </Grid>
-        <Grid item xs={12} md={4}>
+        <Grid size={{xs:12,md:4}}>
           <Card sx={{ border: '1px solid #e2e8f0', borderRadius: 3, boxShadow: 'none' }}>
             <CardContent>
               <Typography variant="subtitle2" color="text.secondary" fontWeight="bold">AUTO-BACKUP STATUS</Typography>
@@ -221,7 +221,7 @@ export default function BackupManagement() {
                 backups.map((row) => (
                   <TableRow key={row.filename} sx={{ '&:hover': { bgcolor: '#f8fafc' } }}>
                     <TableCell sx={{ fontFamily: 'monospace', fontWeight: 'bold' }}>{row.filename}</TableCell>
-                    <TableCell>{new Date(row.createdAt).toLocaleString()}</TableCell>
+                    <TableCell>{new Date(row.createdAt).toLocaleString('en-PH',{timeZone:'Asia/Manila',hour12:true})}</TableCell>
                     <TableCell>{formatBytes(row.size)}</TableCell>
                     <TableCell align="right">
                       <Stack direction="row" spacing={1} justifyContent="flex-end">
@@ -281,7 +281,7 @@ export default function BackupManagement() {
                 </Typography>
                 
                 <Typography variant="body2" color="text.secondary">
-                  Created: {new Date(row.createdAt).toLocaleString()}
+                  Created: {new Date(row.createdAt).toLocaleString('en-PH',{timeZone:'Asia/Manila',hour12:true})}
                 </Typography>
                 <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
                   Size: {formatBytes(row.size)}

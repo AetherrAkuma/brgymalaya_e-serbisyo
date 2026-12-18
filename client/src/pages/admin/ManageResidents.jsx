@@ -30,6 +30,7 @@ export default function ManageResidents() {
   const [selectedUser, setSelectedUser] = useState(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
+  const [correction,setCorrection]=useState(null);
   
   // Secure Image Viewer State
   const [previewUrl, setPreviewUrl] = useState(null);
@@ -72,6 +73,7 @@ export default function ManageResidents() {
   }, [searchQuery, residents]);
 
   const handleOpenModal = async (user) => {
+    setCorrection(null);
     setSelectedUser(user);
     setModalOpen(true);
     
@@ -80,7 +82,7 @@ export default function ManageResidents() {
       try {
         const response = await api.get(`/admin/view-file/${user.id_proof_image}`, { responseType: 'blob' });
         setPreviewUrl(URL.createObjectURL(response.data));
-      } catch (err) {
+      } catch {
         console.error("Failed to decrypt ID proof");
       }
     }
@@ -136,7 +138,7 @@ export default function ManageResidents() {
   if (loading) return <Box sx={{ mt: 10, textAlign: 'center' }}><CircularProgress /></Box>;
 
   return (
-    <Box sx={{ maxWidth: 1400, mx: 'auto', p: 3, animation: 'fadeIn 0.5s' }}>
+    <Box sx={{ maxWidth:1400,mx:'auto',p:{xs:0,sm:2},minWidth:0, animation: 'fadeIn 0.5s' }}>
       <Typography variant="h4" fontWeight="bold" gutterBottom sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
         <HowToRegIcon fontSize="large" color="primary" /> 
         Resident Management
@@ -251,11 +253,15 @@ export default function ManageResidents() {
               <Grid container sx={{ minHeight: 400 }}>
                 
                 {/* Left Side: Profile Information */}
-                <Grid item xs={12} md={5} sx={{ p: 3, borderRight: '1px solid #ddd', bgcolor: '#fafafa' }}>
+                <Grid size={{xs:12,md:5}} sx={{ p: 3, borderRight: '1px solid #ddd', bgcolor: '#fafafa' }}>
                   <Typography variant="overline" color="text.secondary" fontWeight="bold">Personal Information</Typography>
                   <Typography variant="h6" fontWeight="bold" gutterBottom>
                     {selectedUser.first_name} {selectedUser.middle_name || ''} {selectedUser.last_name}
                   </Typography>
+                  {userRole==='Super Admin'&&(!correction?<Button size="small" onClick={()=>setCorrection({first_name:selectedUser.first_name,middle_name:selectedUser.middle_name||'',last_name:selectedUser.last_name,address_street:selectedUser.address_street,date_of_birth:selectedUser.date_of_birth,civil_status:selectedUser.civil_status,email_address:selectedUser.email_address,contact_number:selectedUser.contact_number})}>Correct profile</Button>:<Stack spacing={1.5} my={2}>
+                    {Object.entries({first_name:'First name',middle_name:'Middle name',last_name:'Last name',address_street:'Address',date_of_birth:'Birth date (YYYY-MM-DD)',civil_status:'Civil status',email_address:'Email',contact_number:'Contact number'}).map(([key,label])=><TextField key={key} label={label} size="small" value={correction[key]} onChange={e=>setCorrection({...correction,[key]:e.target.value})}/>)}
+                    <Button variant="contained" disabled={isProcessing} onClick={async()=>{setIsProcessing(true);try{await api.put(`/admin/residents/${selectedUser.resident_id}/profile`,correction);showSnackbar('Profile corrected; archived documents are unchanged.','success');setSelectedUser({...selectedUser,...correction});setCorrection(null);fetchResidents();}catch(e){showSnackbar(e.response?.data?.error||'Unable to correct profile.','error');}finally{setIsProcessing(false);}}}>Save correction</Button><Button onClick={()=>setCorrection(null)}>Cancel correction</Button>
+                  </Stack>)}
                   
                   <Box sx={{ mt: 2 }}>
                     <Typography variant="caption" color="text.secondary" display="block">Email</Typography>
@@ -270,7 +276,7 @@ export default function ManageResidents() {
                 </Grid>
 
                 {/* Right Side: Secure ID Viewer */}
-                <Grid item xs={12} md={7} sx={{ bgcolor: '#2c3e50', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', p: 2 }}>
+                <Grid size={{xs:12,md:7}} sx={{ bgcolor: '#2c3e50', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', p: 2 }}>
                   <Typography variant="overline" color="white" sx={{ mb: 1, opacity: 0.7 }}>Secure ID Vault</Typography>
                   
                   {selectedUser.id_proof_image ? (

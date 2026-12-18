@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { 
-  Box, Paper, Typography, CircularProgress, Collapse, IconButton, Stack, Chip, useTheme, Alert
+  Box, Paper, Typography, CircularProgress, Collapse, IconButton, Stack, Chip, useTheme, Alert, TextField, Button
 } from '@mui/material';
 import KeyboardArrowDownIcon from '@mui/icons-material/KeyboardArrowDown';
 import KeyboardArrowUpIcon from '@mui/icons-material/KeyboardArrowUp';
@@ -23,7 +23,7 @@ function AuditCard({ log }) {
   const timestamp = new Date(log.timestamp);
   const formattedTime = timestamp.toLocaleString('en-US', { 
     weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', 
-    hour: '2-digit', minute: '2-digit', second: '2-digit', fractionalSecondDigits: 3 
+    hour: '2-digit', minute: '2-digit', second: '2-digit', fractionalSecondDigits: 3,timeZone:'Asia/Manila'
   });
 
   // 3. Formatted Variables for the Narrative
@@ -114,20 +114,24 @@ export default function AuditLogs() {
   const [logs, setLogs] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [filters,setFilters]=useState({user_id:'',from:'',to:''});
+  const [query,setQuery]=useState({});
+  const [offset,setOffset]=useState(0);
 
   useEffect(() => {
     // Connects to Endpoint 35 in server.js
-    api.get('/admin/audit-logs')
+    api.get('/admin/audit-logs',{params:{...query,offset,limit:100}})
       .then(res => {
         setLogs(res.data.data);
+        setError(null);
         setLoading(false);
       })
       .catch(err => {
         console.error("Failed to fetch logs:", err);
-        setError("Failed to fetch forensic data. Ensure Endpoint 35 is updated in server.js.");
+        setError(err.response?.data?.error||"Unable to retrieve audit records. Please retry.");
         setLoading(false);
       });
-  }, []);
+  }, [query,offset]);
 
   if (loading) return (
     <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '60vh', gap: 2 }}>
@@ -137,7 +141,7 @@ export default function AuditLogs() {
   );
 
   return (
-    <Box sx={{ p: { xs: 2, md: 4 }, maxWidth: 1400, mx: 'auto', animation: 'fadeIn 0.6s ease-out' }}>
+    <Box sx={{ p:{xs:0,md:2},minWidth:0,maxWidth:1400, mx: 'auto', animation: 'fadeIn 0.6s ease-out' }}>
       <Box sx={{ mb: 5 }}>
         <Typography variant="h4" fontWeight="900" color="#0f172a" sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mb: 1 }}>
           <HistoryIcon color="primary" sx={{ fontSize: 40 }} /> Forensic Audit Ledger
@@ -148,6 +152,13 @@ export default function AuditLogs() {
       </Box>
 
       {error && <Alert severity="error" sx={{ mb: 4, borderRadius: 2 }}>{error}</Alert>}
+      <Stack component="form" onSubmit={e=>{e.preventDefault();setOffset(0);setQuery({...filters});}} direction={{xs:'column',md:'row'}} spacing={2} mb={3}>
+        <TextField type="number" label="User ID" value={filters.user_id} onChange={e=>setFilters({...filters,user_id:e.target.value})}/>
+        <TextField type="datetime-local" label="From (PH time)" slotProps={{inputLabel:{shrink:true}}} value={filters.from} onChange={e=>setFilters({...filters,from:e.target.value})}/>
+        <TextField type="datetime-local" label="To (PH time)" slotProps={{inputLabel:{shrink:true}}} value={filters.to} onChange={e=>setFilters({...filters,to:e.target.value})}/>
+        <Button variant="contained" type="submit">Search</Button><Button onClick={()=>{setFilters({user_id:'',from:'',to:''});setQuery({});setOffset(0);}}>Clear</Button>
+      </Stack>
+      <Stack direction="row" spacing={2} mb={2}><Button disabled={!offset} onClick={()=>setOffset(Math.max(0,offset-100))}>Previous</Button><Button disabled={logs.length<100} onClick={()=>setOffset(offset+100)}>Next</Button></Stack>
 
       <Stack spacing={3}>
         {logs.length > 0 ? (

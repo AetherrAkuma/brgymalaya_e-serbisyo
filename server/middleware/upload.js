@@ -1,52 +1,22 @@
 const multer = require('multer');
-const path = require('path');
-const fs = require('fs');
-
-// ─── Instance 1: Sensitive Files (ID proofs, supporting docs, templates) ───
-// Uses memory storage so we get the buffer and encrypt it before saving.
-const storage = multer.memoryStorage();
-
-const fileFilter = (req, file, cb) => {
-    const allowedTypes = ['image/jpeg', 'image/png', 'image/jpg', 'application/pdf'];
-    if (allowedTypes.includes(file.mimetype)) {
-        cb(null, true);
-    } else {
-        cb(new Error('Invalid file type. Only JPG, PNG, and PDF are allowed.'), false);
-    }
-};
-
-const upload = multer({ 
-    storage: storage,
-    limits: { fileSize: 5 * 1024 * 1024 }, // 5 MB limit
-    fileFilter: fileFilter
-});
-
-// ─── Instance 2: Announcement Images (Public, NOT encrypted) ───
-// Uses diskStorage since announcement images are public content (no sensitive data).
-const announcementImageDir = path.join(__dirname, '..', 'uploads', 'announcements');
-if (!fs.existsSync(announcementImageDir)) fs.mkdirSync(announcementImageDir, { recursive: true });
-
-const announcementStorage = multer.diskStorage({
-    destination: (req, file, cb) => cb(null, announcementImageDir),
-    filename: (req, file, cb) => {
-        const ext = path.extname(file.originalname).toLowerCase();
-        cb(null, `announcement_${Date.now()}-${Math.round(Math.random() * 1e9)}${ext}`);
-    }
-});
-
-const announcementFileFilter = (req, file, cb) => {
-    const allowedTypes = ['image/jpeg', 'image/png', 'image/jpg', 'image/webp'];
-    if (allowedTypes.includes(file.mimetype)) {
-        cb(null, true);
-    } else {
-        cb(new Error('Only JPG, PNG, and WebP image files are allowed for announcements.'), false);
-    }
-};
-
-const uploadAnnouncement = multer({
-    storage: announcementStorage,
-    limits: { fileSize: 5 * 1024 * 1024 }, // 5 MB limit
-    fileFilter: announcementFileFilter
-});
-
-module.exports = { upload, uploadAnnouncement };
+const types = ['image/jpeg', 'image/png', 'application/pdf'];
+const images = ['image/jpeg', 'image/png', 'image/webp'];
+function makeUpload(allowed) {
+    return multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024, files: 6, fields: 40 }, fileFilter(req, file, cb) {
+        cb(allowed.includes(file.mimetype) ? null : new Error('Invalid file type'), allowed.includes(file.mimetype));
+    }});
+}
+function verifyFileType(buffer, mime) {
+    if (!Buffer.isBuffer(buffer)) return false;
+    if (mime === 'image/jpeg') return buffer[0] === 255 && buffer[1] === 216 && buffer[2] === 255;
+    if (mime === 'image/png') return buffer.subarray(0,8).equals(Buffer.from('89504e470d0a1a0a','hex'));
+    if (mime === 'application/pdf') return buffer.subarray(0,5).toString() === '%PDF-';
+    if (mime === 'image/webp') return buffer.subarray(0,4).toString() === 'RIFF' && buffer.subarray(8,12).toString() === 'WEBP';
+    return false;
+}
+function validateFiles(req,res,next) {
+    const files = [...(req.file ? [req.file] : []), ...Object.values(req.files || {}).flat()];
+    if (files.some(f => !verifyFileType(f.buffer, f.mimetype))) return res.status(400).json({error:'Uploaded file content does not match its declared format.'});
+    next();
+}
+module.exports = { upload: makeUpload(types), uploadAnnouncement: makeUpload(images), verifyFileType, validateFiles };
