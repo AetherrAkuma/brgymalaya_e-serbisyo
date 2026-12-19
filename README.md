@@ -1,127 +1,452 @@
-# E-Serbisyo
+# E-Serbisyo | Barangay Malaya
 
-Barangay document requests, resident verification, cashier workflows, QR verification, official announcements, reports and system administration. The implementation follows the original system specification (see `Final Document-1-81 (1).pdf` and `REQUIREMENTS_VERIFICATION.md`).
+**Barangay Document Request and Management System**
 
-## Architecture
+A web-based community extension project for digitizing barangay services, from resident registration and document requests to verification, cashier payments, issuance, QR validation, announcements, and administrative oversight.
 
-- Frontend: React, Vite, Material UI and Recharts.
-- Backend: Node.js, Express and REST API.
-- Database: **XAMPP bundled MySQL**, bound to `127.0.0.1:3306`. XAMPP may report its bundled engine as MariaDB; do not install a separate database server.
-- Files: encrypted binary assets stored in the application database; no Cloudflare R2.
-- Production: Express serves the compiled frontend and API together at `http://127.0.0.1:3000`.
-- Public hostname: `https://eserbisyo.ragetech.dev`, using an existing named Cloudflare Tunnel.
+![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-0078D4)
+![Node.js](https://img.shields.io/badge/Node.js-24.10%2B-339933)
+![React](https://img.shields.io/badge/React-19-61DAFB)
+![Database](https://img.shields.io/badge/database-XAMPP%20MySQL-FB7A24)
 
-## Requirements
+> [!IMPORTANT]
+> **For the professor/evaluator:** Follow the [Quick start](#quick-start-for-the-evaluator) below. Reviewer mode sets up a separate demonstration database, six test accounts, and sample document templates automatically. A Cloudflare account, Brevo account, and production credentials are not required for local evaluation.
 
-- Windows 10/11; an existing XAMPP installation (default `C:\xampp`).
-- Node.js 24.10 or newer (with npm), Git and adequate disk space for database backups.
-- Internet access for initial dependency installation and optional Cloudflare/Brevo email features.
+## Table of contents
 
-## Professor / reviewer quick start
+- [System features](#system-features)
+- [Quick start for the evaluator](#quick-start-for-the-evaluator)
+- [Evaluation accounts](#evaluation-accounts)
+- [Suggested evaluation workflow](#suggested-evaluation-workflow)
+- [Technology stack and architecture](#technology-stack-and-architecture)
+- [Project structure](#project-structure)
+- [Database setup](#database-setup)
+- [Environment configuration](#environment-configuration)
+- [Startup commands](#startup-commands)
+- [Normal deployment](#normal-deployment)
+- [Testing and verification](#testing-and-verification)
+- [Troubleshooting](#troubleshooting)
+- [Security and data protection](#security-and-data-protection)
+- [Documentation](#documentation)
 
-For a clean, functional local demonstration without real resident records or paid/external services:
+## System features
 
-1. Install Git, Node.js 24.10+ and XAMPP (Apache is not required). Keep the XAMPP MySQL port at 3306.
-2. Clone the submitted branch and enter the repository directory.
-3. Run from Command Prompt:
+| Module | Description |
+| --- | --- |
+| Resident portal | Registration, resident profile, service selection, request tracking, notifications and cancellation where permitted. |
+| Resident management | Staff review, approval or rejection of resident records, quick registration and CSV import/export. |
+| Document management | Configurable service types, fees, PDF templates, layouts, signature images, validity periods and archived documents. |
+| Request processing | Online and walk-in requests, verification, payment clearance, processing, pickup and issuance. |
+| Cashier management | Treasury queue, fee collection records, exemptions and payment audit history. |
+| QR verification | Check whether an issued document is valid, expired or revoked. |
+| Announcements | Drafting, approval, publication, scheduling and audience selection. |
+| Reports and analytics | Request summaries, collections, document demand, demographics and date-filtered reports. |
+| System administration | Official accounts, access control, settings, audit logs and backup/restore. |
+| Transactional email | Email verification, password recovery and notifications through Brevo when configured. |
 
-   ```bat
-   start.bat --reviewer
-   ```
+## Quick start for the evaluator
 
-4. Wait for startup to finish, then open http://127.0.0.1:3457. The console prints the synthetic Super Admin, Admin, Captain, Secretary, Treasurer and Resident sign-in credentials on first setup. Save the generated passwords privately. Run the same command again to reuse the reviewer database.
+This is the recommended installation procedure for a new Windows laptop or desktop.
 
-The launcher generates missing configuration, installs locked dependencies, starts/reuses XAMPP, builds the database and frontend, and checks API readiness. Reviewer mode uses a separate `eserbisyo_reviewer` database, local-only port 3457, separate encryption keys, sample document types and a watermarked demo template. No real email or tunnel is started. Do not use sample documents as official documents. Live email verification and password recovery require a separately configured Brevo account.
+### Step 1 — Install prerequisites
 
-## First-time setup (normal deployment)
+| Required software | Installation |
+| --- | --- |
+| Windows 10 or 11 | Local host platform supported by the launcher. |
+| Git | [Download Git for Windows](https://git-scm.com/download/win). |
+| Node.js 24.10 or newer | [Download Node.js](https://nodejs.org/en/download). npm is included. |
+| XAMPP | [Download XAMPP](https://www.apachefriends.org/download.html). Default installation directory: `C:\xampp`. |
+| Web browser | A current Microsoft Edge, Google Chrome or Firefox browser. |
 
-1. Clone the repository and open Command Prompt in its root.
-2. Optionally run `start.bat --setup-env` to generate the private configuration files without starting or installing anything. Edit `deployment.env` if XAMPP is installed elsewhere, or `server/.env` if your local database credentials differ. Existing configuration is preserved.
-3. Run:
+Internet access is needed for the first dependency installation. XAMPP's bundled MySQL service must be available on port **3306**. The bundled database may identify itself as MariaDB; a separate database installation is not required. Apache does not need to be running for the application.
 
-   ```bat
-   start.bat --local
-   ```
+Confirm Git and Node.js are installed by opening Command Prompt or PowerShell:
 
-   Startup installs locked dependencies, creates the database and applies additive schema migrations, builds the frontend and automatically provisions a first Super Admin on an empty database. The username and random initial password are displayed only when created. Save the password privately and change it at first sign-in. No existing official accounts are replaced.
+```console
+git --version
+node --version
+npm --version
+```
 
-4. Open http://127.0.0.1:3000. Configure real barangay details, create authorized staff, add document types, and upload the official document template and Captain signature. Configure Brevo separately for live transactional email.
+### Step 2 — Clone the repository
 
-For public deployment use a dedicated password-protected database user with permissions limited to the application database, including schema migration privileges. Never expose MySQL on the public network.
+```console
+git clone --branch dev https://github.com/AetherrAkuma/brgymalaya_e-serbisyo.git
+cd brgymalaya_e-serbisyo
+```
 
-## Database SQL
+These instructions target the **dev** submission branch. If evaluating a different published branch, clone that branch instead.
 
-The submission includes [database/eserbisyo_db.sql](database/eserbisyo_db.sql), a clean schema with all 13 application tables, indexes and safe default settings, but no real residents, officials, requests or credentials. If required, import it with XAMPP phpMyAdmin or the MySQL command-line client. The launcher normally creates the schema itself, so manual import is not needed. The SQL targets XAMPP's bundled database engine. Do not import over a live database without a verified backup. To regenerate or validate the submission SQL, run `node scripts/export-schema.js` or `node scripts/export-schema.js --check`.
+### Step 3 — Run the application
+
+From the repository root, execute:
+
+```bat
+.\start.bat --reviewer
+```
+
+On the first run, the launcher:
+
+1. Generates missing private environment files and unique security keys.
+2. Installs frontend and backend dependencies using the included npm lockfiles.
+3. Starts or reuses XAMPP MySQL and verifies its identity.
+4. Creates the isolated `eserbisyo_reviewer` database and applies the schema/migrations.
+5. Creates six synthetic user accounts, three sample document types, a demo PDF template and a sample announcement.
+6. Builds the React frontend and starts the Express server.
+7. Checks database, backend, public API and frontend readiness.
+
+Installation can take several minutes depending on network speed and hardware. Wait for `[OK] Frontend ready` before proceeding.
+
+> [!TIP]
+> If XAMPP is not installed at `C:\xampp`, run `.\start.bat --setup-env`, edit `XAMPP_ROOT` in the generated `deployment.env` to point to the actual installation, then run reviewer mode. If your XAMPP MySQL account uses a password, update `DB_USER` and `DB_PASSWORD` in `server/.env`.
+
+### Step 4 — Open the website
+
+Open **[http://127.0.0.1:3457](http://127.0.0.1:3457)** in a browser.
+
+The frontend and REST API are served from the same address. No additional frontend command is necessary.
+
+Keep the startup terminal open while using the application. When finished, press **Ctrl+C** in that terminal. XAMPP MySQL remains running to avoid interrupting other local applications.
+
+### Step 5 — Restart on later use
+
+Run the same command:
+
+```bat
+.\start.bat --reviewer
+```
+
+The reviewer database, accounts and security keys are retained. The launcher does not reset existing records or regenerate passwords on subsequent launches.
+
+## Evaluation accounts
+
+The initial reviewer setup prints the following accounts with **randomly generated passwords** in the terminal. Save the passwords privately before closing the window.
+
+| User role | Sign-in username or email | Review purpose |
+| --- | --- | --- |
+| Resident | `reviewresident@example.invalid` | Submit and monitor document requests. |
+| Secretary | `reviewsecretary` | Verify requests, manage documents and issue certificates. |
+| Treasurer | `reviewtreasurer` | Record fee payments and eligible exemptions. |
+| Captain | `reviewcaptain` | Review and approve requests and oversee workflows. |
+| Admin | `reviewstaff` | Review residents, process requests and manage announcements within assigned permissions. |
+| Super Admin | `reviewadmin` | Manage officials, settings, audits and system administration. |
+
+All demo resident records and credentials are generated on the evaluator's computer. The reviewer database is separate from production, and demo PDFs are watermarked **DEMO — NOT VALID**. Their approval images are placeholders, not actual official signatures.
+
+Live transactional emails, Cloudflare Tunnel and scheduled background jobs are disabled in reviewer mode. The seeded resident is already active so the core workflows can be evaluated without registering a real email address. No real money is collected by the demonstration.
+
+## Suggested evaluation workflow
+
+Use the same reviewer instance and sign out before switching roles (or use separate browser profiles).
+
+| Step | Role | Action and expected result |
+| --- | --- | --- |
+| 1 | Public visitor | Open the home page. View the sample announcement and available document types. |
+| 2 | Resident | Sign in, request **DEMO Barangay Clearance**, enter a purpose and submit. The request is visible with a reference number. |
+| 3 | Secretary or Captain | Open the request queue and verify/approve the pending request. The paid document moves to the payment stage. |
+| 4 | Treasurer | Open the payment queue and record a **simulated** payment for the demo fee (PHP 50), using a unique test receipt number. |
+| 5 | Secretary or Captain | Confirm processing, generate/print the PDF, mark ready for pickup and issue the document. |
+| 6 | Resident | Check My Requests and confirm the updated document status. |
+| 7 | Public visitor | Open `/verify` and scan/upload the QR from the issued sample PDF, or open its QR URL on the running reviewer PC. |
+| 8 | Super Admin | Inspect official accounts, audit history and system settings. Revoke the issued sample document if desired, then verify its QR again. |
+| 9 | Captain or Admin | Test announcement publication using synthetic text and observe the public page. |
+| 10 | Authorized staff | Inspect the dashboard and analytics for the newly recorded request/payment. |
+
+Also try a free sample service, such as **DEMO Certificate of Residency**, to verify the no-fee path. Some features are permission-dependent; the app may hide unauthorized actions based on the signed-in role. For backup/restore testing, use a disposable database only and refer to [the acceptance checklist](REQUIREMENTS_VERIFICATION.md).
+
+## Technology stack and architecture
+
+| Layer | Technology |
+| --- | --- |
+| Frontend | React 19, Vite 8, Material UI, React Router, Recharts, Axios |
+| Backend | Node.js, Express 5, REST API |
+| Database | XAMPP bundled MySQL-compatible server, mysql2 driver |
+| Authentication | JWT sessions and role-based access control |
+| File storage | Encrypted binary assets in the local database |
+| PDF and QR | pdf-lib, QRCode, html5-qrcode, PDF.js |
+| Email (optional) | Brevo transactional HTTPS API and durable database outbox |
+| Public deployment (optional) | Existing named Cloudflare Tunnel |
+
+```mermaid
+flowchart LR
+    U[Resident / Barangay Staff] --> B[Web Browser]
+    B --> A[Express application]
+    A --> F[Compiled React frontend]
+    A --> R[REST API / Services]
+    R --> D[(XAMPP MySQL)]
+    R -. optional .-> E[Brevo Email API]
+    C[Named Cloudflare Tunnel] -. optional public access .-> A
+```
+
+The standard local origin is `127.0.0.1:3000`. Reviewer mode uses `127.0.0.1:3457`. Development mode additionally runs Vite on port 5173. Database access is restricted to `127.0.0.1:3306`. The production build is served by Express using same-origin API URLs under `/api/v1`; no separate frontend server or cloud file-storage account is needed.
+
+## Project structure
+
+```text
+brgymalaya_e-serbisyo/
+├── client/                      # React frontend source
+│   ├── public/                  # Static public assets
+│   ├── src/
+│   │   ├── components/          # Shared UI components
+│   │   ├── context/             # Application state and feature configuration
+│   │   ├── layouts/             # Portal layouts
+│   │   ├── pages/               # Public, resident and official pages
+│   │   ├── theme/               # UI styles and theme
+│   │   └── utils/               # Frontend helpers and API configuration
+│   ├── .env.example
+│   ├── package.json
+│   └── package-lock.json
+├── server/                      # Express backend source
+│   ├── config/                  # Environment and database connection
+│   ├── middleware/              # Authentication and request validation
+│   ├── migrations/              # Additive database changes
+│   ├── repositories/            # Data access
+│   ├── scripts/                 # Setup, seed and maintenance commands
+│   ├── services/                # Business logic and email workflows
+│   ├── tests/                   # Automated backend tests
+│   ├── utils/                   # Encryption, PDF and backup utilities
+│   ├── .env.example
+│   ├── .env.brevo.local.example
+│   ├── schema.sql
+│   ├── server.js
+│   ├── package.json
+│   └── package-lock.json
+├── database/
+│   └── eserbisyo_db.sql          # Clean, complete submission SQL
+├── scripts/                     # Launcher, configuration and test utilities
+├── deployment.env.example
+├── start.bat                    # Windows setup and startup
+└── README.md                    # Main installation and project guide
+```
+
+## Database setup
+
+**Required SQL submission:** [database/eserbisyo_db.sql](database/eserbisyo_db.sql).
+
+The SQL contains the complete schema, foreign keys, indexes and safe default settings. It does not contain real resident records, production accounts or plaintext credentials.
+
+| Category | Tables |
+| --- | --- |
+| Identity | `tbl_BarangayOfficials`, `tbl_Residents` |
+| Documents | `tbl_DocumentTypes`, `tbl_DigitalSignatures`, `tbl_Requests`, `tbl_StoredFiles` |
+| Finance | `tbl_Payments` |
+| Administration | `tbl_Announcements`, `tbl_SystemSettings`, `tbl_AuditLogs` |
+| Authentication and email | `tbl_EmailVerification`, `tbl_PasswordReset`, `tbl_EmailOutbox` |
+
+**Total: 13 tables.** The launcher normally creates the database automatically, using [server/schema.sql](server/schema.sql) and [migrations](server/migrations). No manual import is necessary for the quick start.
+
+<details>
+<summary>Optional manual SQL import (standard database)</summary>
+
+Use this only when a separate SQL import is required for evaluation:
+
+1. Open the XAMPP Control Panel and start MySQL. Start Apache temporarily if using phpMyAdmin.
+2. Open [http://localhost/phpmyadmin](http://localhost/phpmyadmin).
+3. Select **Import**, choose `database/eserbisyo_db.sql`, and execute the SQL import.
+4. Confirm that `eserbisyo_db` exists and contains 13 tables.
+5. Run `.\start.bat --local` to apply any required migrations and create the first administrator if no officials exist.
+
+The SQL file creates the **standard** database `eserbisyo_db`; reviewer mode uses `eserbisyo_reviewer` instead. Do not manually import over a live database without a verified backup.
+
+</details>
+
+To check or regenerate the distributable SQL:
+
+```console
+node scripts/export-schema.js --check
+node scripts/export-schema.js
+```
+
+## Environment configuration
+
+Private configuration is generated automatically. To generate it without installing packages or starting MySQL:
+
+```bat
+.\start.bat --setup-env
+```
+
+| Generated local file | Purpose |
+| --- | --- |
+| `server/.env` | Database access, JWT secret, encryption key and backend settings |
+| `client/.env` | Frontend API settings |
+| `deployment.env` | Application port, XAMPP installation path and optional named tunnel |
+| `server/.env.brevo.local` | Optional private Brevo credentials |
+| `server/.env.reviewer.local` | Separate reviewer secrets generated upon first reviewer setup |
+
+Existing configuration files are retained. Examples are included in Git; generated private files should never be committed.
+
+Common settings:
+
+| Setting | Default | Notes |
+| --- | --- | --- |
+| `DB_HOST` | `127.0.0.1` | Local XAMPP only |
+| `DB_PORT` | `3306` | Required by the launcher |
+| `DB_NAME` | `eserbisyo_db` | Reviewer mode overrides this to `eserbisyo_reviewer` |
+| `DB_USER` | `root` | Change for a dedicated deployment database account |
+| `DB_PASSWORD` | Empty | Set to the actual local MySQL password, if applicable |
+| `XAMPP_ROOT` | `C:\xampp` | Set in `deployment.env` for a custom installation |
+| `PORT` | `3000` | Reviewer mode uses 3457 |
+| `EMAIL_SERVICE_ENABLED` | `false` | Enable only with valid Brevo configuration |
+
+JWT and database encryption keys are randomly generated. If migrating an existing database to a different PC, restore its original encryption key privately rather than creating a new one for the old encrypted records.
 
 ## Startup commands
 
-| Command | What it does |
-|---|---|
-| `start.bat` | Normal startup: dependency checks, XAMPP, database creation/migrations, build, local health checks and existing named tunnel diagnostics. |
-| `start.bat --reviewer` | Isolated local reviewer demo with generated synthetic accounts and sample documents. |
-| `start.bat --setup-env` | Create missing configuration files only, without installing dependencies or touching the database. |
-| `start.bat --local` | Same application without launching or probing a tunnel. |
-| `start.bat --dev` | Backend on configured origin, Vite hot reload on http://127.0.0.1:5173; no tunnel. |
-| `start.bat --repair` | Force reinstall locked dependencies and rebuild; preserve database and secrets. |
-| `start.bat --setup-only` | Prepare dependencies, database and build without starting the API/tunnel. Stop the existing app before schema migration. |
-| `start.bat --check` | Validate running XAMPP and database credentials without changing data or starting services. |
-| `start.bat --check-public` | Compare local and public API health to diagnose a proxy/route failure. |
-| `start.bat --migrate-assets` | Copy old local upload assets into database storage. |
-| `start.bat --no-db-start` | Require XAMPP MySQL to be started manually. |
-| `start.bat --help` | List arguments. |
+Run these commands from the repository root.
 
-The launcher automatically detects missing/stale packages, retries a failed production build after reinstalling dependencies once, checks API readiness and attempts bounded recovery after unexpected backend exits. It never deletes or reinitializes XAMPP data, changes existing passwords, regenerates existing encryption keys, or terminates unrelated processes. Keep the launcher window open; Ctrl+C stops only its own app/tunnel children. XAMPP remains running because other local applications may use it.
+| Command | Purpose |
+| --- | --- |
+| `.\start.bat --reviewer` | Recommended evaluator mode, local synthetic database and sample accounts. |
+| `.\start.bat` | Standard startup, local origin and optional existing named tunnel. |
+| `.\start.bat --local` | Standard application without tunnel startup or probing. |
+| `.\start.bat --dev` | Hot reload using Vite and the backend. |
+| `.\start.bat --setup-env` | Create missing environment files only. |
+| `.\start.bat --setup-only` | Prepare dependencies, database and frontend without starting the API. |
+| `.\start.bat --repair` | Force dependency reinstall and frontend rebuild, preserving data. |
+| `.\start.bat --reviewer --repair` | Repair the evaluation installation without overwriting its accounts. |
+| `.\start.bat --check` | Read-only runtime and database checks for the standard configuration. |
+| `.\start.bat --check-public` | Compare local and public API availability. |
+| `.\start.bat --migrate-assets` | Migrate legacy uploads to database storage. |
+| `.\start.bat --no-db-start` | Require XAMPP MySQL to be running manually. |
+| `.\start.bat --help` | List launcher options. |
 
-## Named Cloudflare Tunnel
+The launcher detects missing or stale dependencies, retries a failed build after reinstalling packages once, and performs bounded backend recovery. It does not delete XAMPP databases, replace existing accounts, regenerate existing secrets or terminate unrelated applications.
 
-In the existing tunnel, configure the published application route:
+## Normal deployment
+
+Reviewer mode is intended for grading and demonstration. To set up a real instance:
+
+1. Run `.\start.bat --setup-env` and configure the local database credentials if necessary.
+2. Run `.\start.bat --local`.
+3. Open [http://127.0.0.1:3000](http://127.0.0.1:3000).
+4. If the database has no official accounts, the launcher creates a Super Admin (`superadmin`) and prints a random temporary password. Sign in and change it.
+5. Configure barangay settings, authorized personnel, document types, genuine templates and authorized signature images before issuing actual documents.
+6. Configure a dedicated password-protected database account for public deployment.
+
+### Optional public access — named Cloudflare Tunnel
+
+The existing tunnel routes the public hostname to the local application:
 
 | Setting | Value |
-|---|---|
+| --- | --- |
 | Hostname | `eserbisyo.ragetech.dev` |
-| Type | HTTP |
-| Service URL | `http://127.0.0.1:3000` (on this host) |
+| Service | `http://127.0.0.1:3000` |
+| Protocol | HTTP from the tunnel connector to the loopback origin |
 
-Both frontend and API use this single origin. Do not point the tunnel at Vite (5173), MySQL (3306), or an old API port. If the Cloudflare connector is already running as a service, leave `TUNNEL_NAME` blank. Otherwise specify your existing named tunnel or UUID and optional config path in `deployment.env`. Startup does not create a tunnel or change DNS. No Quick Tunnel or R2 is used.
+If the connector is already running as a service, leave `TUNNEL_NAME` blank. Otherwise configure your existing tunnel name/UUID and optional config path in `deployment.env`; then run `.\start.bat`. Do not route a tunnel to port 3306, 5173 or the reviewer port. No Quick Tunnel or Cloudflare R2 is used. See the [Cloudflare deployment guide](README_CLOUDFLARE_TUNNEL.md).
 
-For a 502, run `start.bat --check-public` while the normal launcher is running. Local failure means check XAMPP/backend; local success plus remote failure means check tunnel connector, published hostname, service URL and proxy/cache rules. Disable caching for API and HTML routes; hashed static assets are safe to cache. See [deployment details](README_CLOUDFLARE_TUNNEL.md). For LAN operation without WAN, see `deployment/Caddyfile.example` and `MODERNIZATION.md`.
+### Optional email — Brevo
 
-## Transactional email (Brevo)
+For a normal deployment, configure your own verified sender and Brevo API key in `server/.env.brevo.local`, then enable email delivery. See the [Brevo setup guide](README_BREVO.md). The API key is not included in the repository. Local reviewer functionality does not depend on Brevo.
 
-Configure a verified sender and dedicated Brevo API key in the ignored private file `server/.env.brevo.local`. See [Brevo setup](README_BREVO.md) for configuration, queue behavior, and a one-message test command.
+### Account recovery (standard database)
 
-## Account recovery
+From the project root:
 
-From the `server` directory:
-
-```bat
+```console
+cd server
 node scripts/accounts.js list
 node scripts/accounts.js reset official YOUR_USERNAME --confirm
+cd ..
 ```
 
-The reset command only resets a specifically named active existing account and generates a temporary password. Existing roles remain unchanged.
+This creates a temporary password for a specified active account; it does not change its role or reactivate disabled accounts. For reviewer password recovery, see [the troubleshooting section](#troubleshooting).
 
-## Tests
+## Testing and verification
 
-```bat
+Run from the repository root after dependencies are installed:
+
+```console
+node scripts/export-schema.js --check
 npm --prefix server test
 npm --prefix client run lint
 npm --prefix client run build
 node scripts/test-ui.js
 ```
 
-The UI smoke test uses headless Microsoft Edge and synthetic API responses at 360, 768 and 1280 pixels; it checks layout overflow, runtime exceptions and positive chart dimensions without touching real accounts. Set EDGE_PATH if Edge is installed elsewhere.
+The browser smoke test uses headless Microsoft Edge, synthetic responses, and widths of 360, 768 and 1280 pixels. Set `EDGE_PATH` if Edge is installed elsewhere.
 
-For real XAMPP integration, stop the normal XAMPP instance first, then run `npm --prefix server run test:integration`. It requires free ports 3306 and 3456, creates a disposable XAMPP data directory, uses synthetic accounts, and checks the actual data directory before modifying anything. It must never target a real barangay database. See `TESTING_MANUAL.md` and `REQUIREMENTS_VERIFICATION.md` for acceptance procedures.
+To run the real XAMPP integration suite, **stop the normal application and XAMPP MySQL first**. The suite requires ports 3306 and 3456 to be free and uses a disposable data directory:
 
-## Security and publishing to GitHub
+```console
+npm --prefix server run test:integration
+```
 
-Do not commit production `server/.env`, `client/.env`, `deployment.env`, SQL dumps containing records, credentials, backups, uploads, or Cloudflare token/config files. Keep only configuration examples, `server/schema.sql`, migrations and the sanitized `database/eserbisyo_db.sql` in the public repository. The legacy history may already track configuration or SQL dumps; inspect `git ls-files` and remove sensitive paths from Git tracking before pushing (without deleting local copies), then rotate any previously exposed credentials. Untracking alone does not remove historical copies; if private records were previously committed, distribute a new sanitized repository without that history. Preserve the existing encryption key privately with backups; losing it makes encrypted records unrecoverable. A blank XAMPP root password is suitable only for isolated local setup, not public deployment.
+### Recorded verification results (pre-submission checks)
 
-## Further documentation
+| Check | Result |
+| --- | --- |
+| Automated backend suite | 31/31 passed |
+| Real isolated XAMPP HTTP integration | 27 HTTP checks passed |
+| Clean SQL import | Passed |
+| First administrator initialization | Passed |
+| Reviewer seed and repeated setup | Passed |
+| Frontend ESLint | 0 errors, 0 warnings |
+| Frontend production build | Passed; large-bundle warning remains |
+| Fresh environment file generation | Passed |
+| Completely fresh dependency installation | Not fully verified: offline npm cache lacked a package |
+| Responsive browser smoke test | Inconclusive: browser DevTools connection timed out |
+| Live Brevo delivery, public deployment, performance/accessibility acceptance | Requires separate operational verification |
 
-- [Submission checklist](SUBMISSION_CHECKLIST.md)
-- [System integration](SYSTEM_INTEGRATION_DOCUMENT.md)
-- [Modernization notes](MODERNIZATION.md)
-- [Functional and non-functional requirements](REQUIREMENTS_VERIFICATION.md)
-- [Testing manual](TESTING_MANUAL.md)
+These results reflect the local regression run, not a certification of every functional/non-functional requirement. Run the tests again on the final cloned version. See [requirements verification](REQUIREMENTS_VERIFICATION.md) and [the testing manual](TESTING_MANUAL.md) for additional acceptance procedures.
+
+## Troubleshooting
+
+| Problem | Resolution |
+| --- | --- |
+| `node` or `npm` not recognized | Install Node.js 24.10+, then open a new terminal. |
+| Git not recognized | Install Git for Windows and reopen the terminal. |
+| XAMPP MySQL not found | Correct `XAMPP_ROOT` in generated `deployment.env`. |
+| Database connection denied | Confirm the MySQL username/password in `server/.env`; port 3306 must belong to XAMPP. |
+| A different service uses port 3306 | Stop that separately installed database service if authorized, then start XAMPP MySQL. |
+| npm installation fails | Check internet access, npm registry access and available disk space. Retry `.\start.bat --reviewer --repair`. |
+| Frontend does not open | Keep the launcher terminal running, wait for the readiness message, and use the correct local port. |
+| Port 3457 is already in use | Stop the previous reviewer instance or other known process using it; do not end unrelated processes blindly. |
+| Email not received | Reviewer mode does not send real mail. Normal mode requires a verified Brevo sender/API key. |
+| Public website returns 502 | Run `.\start.bat --check-public` while the normal app is running. Check the local origin, tunnel connector and published service URL. |
+| Setup does not reprint demo passwords | Accounts are intentionally retained on later startup; use the local reset procedure below if needed. |
+
+<details>
+<summary>Reset a forgotten reviewer password locally (Command Prompt)</summary>
+
+Stop the reviewer app. Open **Command Prompt** in the repository root, and temporarily select the reviewer database:
+
+```bat
+cd server
+set "DB_NAME=eserbisyo_reviewer"
+node scripts/accounts.js reset official reviewadmin --confirm
+set "DB_NAME="
+cd ..
+```
+
+For the demo resident, use `node scripts/accounts.js reset resident reviewresident@example.invalid --confirm` while the reviewer database is selected. Save the new temporary password privately. Restart `.\start.bat --reviewer` and change the password after login. This procedure is for the local reviewer database only; do not reset production accounts accidentally.
+
+</details>
+
+## Security and data protection
+
+- Never publish generated environment files, API keys, tunnel credentials, uploads, backups or SQL dumps containing personal data.
+- The clean database SQL includes schema/default settings only.
+- Reviewer data is synthetic and uses separate encryption keys and a separate local database; never treat demo documents as genuine.
+- Keep database access local and use a password-protected application account in normal deployment.
+- Preserve original encryption keys privately for recovery of encrypted records and backups.
+- If private records or credentials were committed previously, removing files from the latest commit does not erase the earlier Git history. Revoke exposed credentials and use a sanitized history-free repository for public distribution.
+
+## Documentation
+
+| Document | Purpose |
+| --- | --- |
+| [README.md](README.md) | Main setup, evaluation and architecture guide |
+| [Submission checklist](SUBMISSION_CHECKLIST.md) | Release, repository safety and fresh-clone checks |
+| [Database SQL](database/eserbisyo_db.sql) | Complete clean database schema and defaults |
+| [Requirements verification](REQUIREMENTS_VERIFICATION.md) | Functional and non-functional requirements assessment |
+| [Testing manual](TESTING_MANUAL.md) | Test and acceptance procedures |
+| [System integration document](SYSTEM_INTEGRATION_DOCUMENT.md) | Integration and system architecture details |
+| [Modernization notes](MODERNIZATION.md) | Development and modernization decisions |
+| [Brevo configuration](README_BREVO.md) | Transactional email setup |
+| [Cloudflare configuration](README_CLOUDFLARE_TUNNEL.md) | Existing named tunnel deployment |
+| [Original system specification](Final%20Document-1-81%20%281%29.pdf) | Source requirements document |
+
+---
+
+**E-Serbisyo · Community Extension Project · Barangay Malaya**
