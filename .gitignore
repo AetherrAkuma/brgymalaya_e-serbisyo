@@ -43,3 +43,5 @@ caddy.exe
 
 # Local database dumps (schema.sql remains versioned)
 /eserbisyo_db.sql
+/server/reviewer-data/
+/submission-clean/

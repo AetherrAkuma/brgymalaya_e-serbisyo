@@ -1,4 +1,4 @@
-const { validateEnvironment, port: PORT, publicBase } = require('./config/env');
+const { validateEnvironment, port: PORT, publicBase, dataRoot } = require('./config/env');
 validateEnvironment();
 const express = require('express');
 const cors = require('cors');
@@ -2245,7 +2245,7 @@ app.post('/api/v1/admin/backups/create', verifyJWT, roleGuard(['Super Admin']), 
 app.get('/api/v1/admin/backups/download/:filename', verifyJWT, roleGuard(['Super Admin']), (req, res) => {
     try {
         const { filename } = req.params;
-        const backupPath = path.join(__dirname, 'backups', filename);
+        const backupPath = path.join(dataRoot, 'backups', filename);
         if (!/^backup_[0-9T.Z-]+\.zip$/.test(filename) || !fs.existsSync(backupPath)) {
             return res.status(404).json({ error: 'Backup file not found.' });
         }
@@ -2321,7 +2321,7 @@ const cron = require('node-cron');
 const { createBackup, listBackups, deleteBackup } = require('./utils/backupRestore');
 
 // Guard to prevent duplicate cron jobs when running behind a load balancer or PM2 cluster
-const shouldRunCron = (process.env.NODE_APP_INSTANCE === undefined || process.env.NODE_APP_INSTANCE === '0') || process.env.RUN_CRON === 'true';
+const shouldRunCron = process.env.RUN_CRON !== 'false' && (process.env.NODE_APP_INSTANCE === undefined || process.env.NODE_APP_INSTANCE === '0' || process.env.RUN_CRON === 'true');
 
 if(shouldRunCron)cron.schedule('*/15 * * * * *',async()=>{
     if(maintenance)return; backgroundJobs++;
@@ -2368,7 +2368,7 @@ if (shouldRunCron) {
             );
 
             for (const resident of residents) {
-                const filePath = path.join(__dirname, 'uploads', resident.id_proof_image);
+                const filePath = path.join(dataRoot, 'uploads', resident.id_proof_image);
                 try {
                     const created = await readFileDate(resident.id_proof_image);
                     if (created < cutoff) {

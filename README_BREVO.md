@@ -6,7 +6,7 @@ E-Serbisyo sends transactional messages using the [Brevo HTTPS API](https://deve
 
 1. Sign in to [Brevo](https://app.brevo.com/). In the account settings, generate a dedicated **API key** (not an SMTP key).
 2. Set up a verified sender address in Brevo under Senders and Domains. For a custom domain such as ragetech.dev, authenticate the sending domain using the DNS values shown by Brevo. Do not invent DNS records; the web tunnel route is separate. See [Brevo sender setup](https://help.brevo.com/hc/en-us/articles/208836149-Create-a-new-sender-From-name-and-From-email). Use an email address you actually control.
-3. Copy `server/.env.brevo.local.example` to `server/.env.brevo.local` if it does not already exist. Edit the private local file:
+3. Run `start.bat --setup-env` from the project root to generate missing configuration files automatically. Edit the private `server/.env.brevo.local` file:
 
    ```env
    EMAIL_SERVICE_ENABLED=true

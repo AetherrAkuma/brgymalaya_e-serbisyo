@@ -37,4 +37,13 @@ function createConfiguration(root){
     }
     return {created,retained};
 }
-module.exports={createConfiguration};
+function reviewerSecrets(root){
+    const file=path.join(root,'server','.env.reviewer.local');
+    writeMissing(file,'JWT_SECRET='+crypto.randomBytes(48).toString('hex')+'\nENCRYPTION_KEY='+crypto.randomBytes(32).toString('hex')+'\n');
+    const content=fs.readFileSync(file,'utf8');
+    const jwt=content.match(/^JWT_SECRET=([a-f0-9]{96})\r?$/m)?.[1];
+    const key=content.match(/^ENCRYPTION_KEY=([a-f0-9]{64})\r?$/m)?.[1];
+    if(!jwt||!key)throw Error('Invalid private reviewer keys; restore the original reviewer configuration.');
+    return {JWT_SECRET:jwt,ENCRYPTION_KEY:key};
+}
+module.exports={createConfiguration,reviewerSecrets};

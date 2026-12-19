@@ -1,5 +1,5 @@
 const crypto=require('node:crypto');
-const {publicBase}=require('../config/env');
+const {publicBase,reviewerMode,port}=require('../config/env');
 const {seal,open,decryptFileBuffer}=require('../utils/fileCrypto');
 const {generateBarangayPDF}=require('../utils/pdfGenerator');
 class DocumentError extends Error { constructor(message,status=409){super(message);this.status=status;} }
@@ -21,7 +21,8 @@ async function ensureDocument(connection,id,{allowGenerate=true}={}) {
     const config=Object.fromEntries(settings.map(s=>[s.setting_key,s.setting_value]));
     const layout=typeof request.layout_config==='string'?JSON.parse(request.layout_config||'{}'):(request.layout_config||{});
     const qr=request.qr_code_string||crypto.randomBytes(32).toString('hex');
-    const buffer=await generateBarangayPDF({...request,settings:config,approved_date:new Date()},sig,`${publicBase}/verify/${qr}`,layout,template,{strict:true});
+    const verificationBase=reviewerMode?'http://127.0.0.1:'+port:publicBase;
+    const buffer=await generateBarangayPDF({...request,settings:config,approved_date:new Date()},sig,`${verificationBase}/verify/${qr}`,layout,template,{strict:true});
     await connection.execute('INSERT INTO tbl_StoredFiles (file_id,content,mime_type,is_public) VALUES (?,?,?,FALSE)',[fileId,seal(buffer,fileId),'application/pdf']);
     await connection.execute('UPDATE tbl_Requests SET qr_code_string=? WHERE request_id=?',[qr,id]);
     return {buffer,request};

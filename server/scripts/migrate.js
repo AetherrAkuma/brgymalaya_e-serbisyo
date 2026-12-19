@@ -22,7 +22,7 @@ async function migrate() {
         const [indexes]=await db.query(`SHOW INDEX FROM ${table} WHERE Key_name=?`,[name]);
         if(!indexes.length)await db.query(`CREATE INDEX ${name} ON ${table} (${columns})`);
     }
-    await db.query("INSERT IGNORE INTO tbl_SystemSettings (setting_key, setting_value, description, category, data_type) VALUES ('resident_registration_enabled','true','Allow public registration','Features','Boolean'),('document_requests_enabled','true','Allow new online document requests','Features','Boolean'),('barangay_name','Barangay Malaya','Barangay display name','General','String'),('barangay_address','','Barangay address','General','String'),('contact_number','','Official phone number','General','String'),('contact_email','','Official email address','General','String'),('barangay_logo','','Barangay logo URL','General','String')");
+    await db.query(fs.readFileSync(path.join(__dirname,'..','migrations','003_default_settings.sql'),'utf8'));
     console.log('[OK] Database schema and asset storage available.');
 }
 

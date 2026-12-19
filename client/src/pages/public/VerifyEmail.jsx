@@ -40,22 +40,21 @@ export default function VerifyEmail() {
       };
       verify();
     } else if (email && !token) {
+      const checkStatus = async () => {
+        try {
+          const res = await api.get('/auth/verify-status', { params: { email } });
+          if (res.data.verified) {
+            setStatus('success');
+            setAlreadyVerified(true);
+            setMessage('Your email has already been verified.');
+          }
+        } catch {
+          // Show the default check-your-email view.
+        }
+      };
       checkStatus();
     }
-  }, [token, email]);
-
-  const checkStatus = async () => {
-    try {
-      const res = await api.get('/auth/verify-status', { params: { email } });
-      if (res.data.verified) {
-        setStatus('success');
-        setAlreadyVerified(true);
-        setMessage('Your email has already been verified.');
-      }
-    } catch {
-      // Silently fail — just show the default "check your email" view
-    }
-  };
+  }, [token, email, setSearchParams]);
 
   return (
     <Box sx={{

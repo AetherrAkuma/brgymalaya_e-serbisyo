@@ -2,7 +2,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const db = require('../config/db');
-const root = path.join(__dirname, '..', 'uploads');
+const root = path.join(require('../config/env').dataRoot,'uploads');
 
 function key() {
     const raw = process.env.ENCRYPTION_KEY || '';

@@ -28,6 +28,27 @@ async function main(){
   const [[info]]=await conn.query('SELECT @@datadir AS directory');
   assert.equal(path.resolve(info.directory).toLowerCase(),path.resolve(temp).toLowerCase(),'Refusing to modify any non-test database');
   verified=true;
+  // Import the actual submission SQL on the verified disposable instance; never use a live data directory.
+  const submission=fs.readFileSync(path.resolve(__dirname,'../../database/eserbisyo_db.sql'),'utf8');
+  for(const statement of submission.replace(/^\s*--.*$/gm,'').split(';').map(s=>s.trim()).filter(Boolean))await conn.query(statement);
+  const [tables]=await conn.query('SHOW TABLES FROM eserbisyo_db');assert.equal(tables.length,13);
+  const setupEnv={...env,DB_NAME:'eserbisyo_db'};
+  function setupScript(file,args,childEnv){
+   const result=spawnSync(process.execPath,[file,...args],{cwd:path.join(__dirname,'..'),env:childEnv,encoding:'utf8',timeout:60000});
+   assert.equal(result.status,0,file+' failed: '+result.stderr);return result.stdout;
+  }
+  const bootstrapArgs=['superadmin','admin@example.invalid','--confirm','--if-empty'];
+  assert.match(setupScript('scripts/bootstrap-admin.js',bootstrapArgs,setupEnv),/Temporary password:/);
+  assert.match(setupScript('scripts/bootstrap-admin.js',bootstrapArgs,setupEnv),/Existing official accounts retained/);
+  const [[officialCount]]=await conn.query('SELECT COUNT(*) AS n FROM eserbisyo_db.tbl_BarangayOfficials');assert.equal(officialCount.n,1);
+  const reviewerEnv={...env,DB_NAME:'eserbisyo_reviewer',ESERBISYO_REVIEWER:'1',RUN_CRON:'false',JWT_SECRET:crypto.randomBytes(48).toString('hex'),ENCRYPTION_KEY:crypto.randomBytes(32).toString('hex')};
+  setupScript('scripts/ensure-db.js',[],reviewerEnv);
+  setupScript('scripts/migrate.js',[],reviewerEnv);
+  assert.match(setupScript('scripts/seed-reviewer.js',[],reviewerEnv),/Synthetic local accounts/);
+  assert.match(setupScript('scripts/seed-reviewer.js',[],reviewerEnv),/Existing reviewer records retained/);
+  const [[reviewer]]=await conn.query('SELECT (SELECT COUNT(*) FROM eserbisyo_reviewer.tbl_BarangayOfficials) AS staff,(SELECT COUNT(*) FROM eserbisyo_reviewer.tbl_Residents) AS residents,(SELECT COUNT(*) FROM eserbisyo_reviewer.tbl_DocumentTypes) AS types,(SELECT COUNT(*) FROM eserbisyo_reviewer.tbl_StoredFiles) AS assets');
+  assert.deepEqual(reviewer,{staff:5,residents:1,types:3,assets:3});
+  console.log('PASS: clean SQL import, fresh administrator bootstrap, separate reviewer database and idempotent seed.');
   await conn.query('CREATE DATABASE '+dbName+' CHARACTER SET utf8mb4');
   await conn.query('USE '+dbName);
   const migration=spawnSync(process.execPath,['scripts/migrate.js'],{cwd:path.join(__dirname,'..'),env,encoding:'utf8',timeout:60000});
