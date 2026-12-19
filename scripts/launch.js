@@ -3,6 +3,7 @@ const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
 const net = require('node:net');
 const crypto = require('node:crypto');
+const {createConfiguration,reviewerSecrets}=require('./setup-env');
 const root = path.resolve(__dirname,'..');
 const server = path.join(root,'server');
 const client = path.join(root,'client');
@@ -134,11 +135,21 @@ async function checkPublic(publicBase,origin){
 }
 async function main() {
     banner('E-SERBISYO | Setup and Startup');
-    if(args.has('--help')) {console.log('start.bat [--check] [--repair] [--check-public] [--setup-only] [--local] [--dev] [--migrate-assets] [--no-db-start]\nDefault: repairs missing/stale dependencies, creates missing database, migrates, builds and serves frontend/API together.\n--check validates runtime and database without writes or starting services.\n--check-public compares local and named Cloudflare origin health.\n--setup-only initializes/migrates the database and builds frontend; does not start the API/tunnel.\n--repair forces dependency reinstall and rebuild without resetting database or secrets.\n--dev starts Vite on port 5173 and API separately; no tunnel.\n--local skips optional tunnel process.\n--migrate-assets copies legacy uploads into the database.\n--no-db-start requires XAMPP already running.');return;}
+    if(args.has('--reviewer')){args.add('--local');if(args.has('--dev'))throw Error('Reviewer mode uses the production frontend; omit --dev.');if(args.has('--check')||args.has('--check-public')||args.has('--migrate-assets'))throw Error('--reviewer cannot be combined with check or legacy asset migration.');}
+    if(args.has('--help')) {console.log('start.bat [--reviewer] [--setup-env] [--check] [--repair] [--check-public] [--setup-only] [--local] [--dev] [--migrate-assets] [--no-db-start]\nDefault: creates missing configuration, repairs dependencies, creates missing database, migrates, builds and serves frontend/API together.\n--reviewer seeds an isolated synthetic local database and skips external email/tunnel.\n--setup-env creates missing local configuration only, without installing packages or starting XAMPP.\n--check validates runtime and database without writes or starting services.\n--check-public compares local and named Cloudflare origin health.\n--setup-only initializes/migrates the database and builds frontend; does not start the API/tunnel.\n--repair forces dependency reinstall and rebuild without resetting database or secrets.\n--dev starts Vite on port 5173 and API separately; no tunnel.\n--local skips optional tunnel process.\n--migrate-assets copies legacy uploads into the database.\n--no-db-start requires XAMPP already running.');return;}
     if(Number(process.versions.node.split('.')[0])<24) throw Error('Node.js 24.10 or above required.');
     if(process.versions.node.split('.').map(Number)[0]===24 && Number(process.versions.node.split('.')[1])<10) throw Error('Node.js 24.10 or above required.');
+    if(!args.has('--check')&&!args.has('--check-public')){
+        banner('Local configuration');
+        const result=createConfiguration(root);
+        for(const file of result.created)console.log('[CREATED] '+file);
+        for(const file of result.retained)console.log('[RETAINED] '+file);
+        if(result.created.includes('server/.env'))console.log('[INFO] New unique JWT and encryption keys generated. Keep server/.env private; restore your original keys before importing an existing database.');
+        if(result.created.includes('server/.env.brevo.local'))console.log('[INFO] Configure your verified Brevo sender and API key in server/.env.brevo.local when needed.');
+        if(args.has('--setup-env'))return;
+    }
     const deployment=parseFile(path.join(root,'deployment.env'));
-    const port=Number(deployment.PORT || 3000);
+    const port=args.has('--reviewer')?3457:Number(deployment.PORT || 3000);
     if(!Number.isInteger(port)||port<1||port>65535)throw Error('Invalid deployment port.');
     const dev=args.has('--dev');
     const publicBase=deployment.PUBLIC_BASE_URL || 'https://eserbisyo.ragetech.dev';
@@ -147,14 +158,12 @@ async function main() {
     if(deployment.TUNNEL_NAME && (deployment.TUNNEL_NAME.startsWith('-') || /[\r\n]/.test(deployment.TUNNEL_NAME)))throw Error('TUNNEL_NAME must be an existing named tunnel or UUID, not command options.');
     const xamppRoot=path.resolve(deployment.XAMPP_ROOT || env.XAMPP_ROOT || 'C:\\xampp');
     Object.assign(env,{PORT:String(port),DB_HOST:'127.0.0.1',DB_PORT:'3306',XAMPP_ROOT:xamppRoot,PUBLIC_BASE_URL:publicBase,VERIFICATION_BASE_URL:publicBase+'/verify',VITE_API_BASE_URL:'/api/v1',TRUST_PROXY:'true'});
-    if(args.has('--check-public')){if(!await checkPublic(publicBase,'http://127.0.0.1:'+port))process.exitCode=1;return;}
-    const envFile=path.join(server,'.env');
-    if(!fs.existsSync(envFile)){
-        if(args.has('--check'))throw Error('server/.env missing; copy server/.env.example and configure secrets.');
-        let template=fs.readFileSync(path.join(server,'.env.example'),'utf8').replace(/^JWT_SECRET=.*$/m,'JWT_SECRET='+crypto.randomBytes(48).toString('hex')).replace(/^ENCRYPTION_KEY=.*$/m,'ENCRYPTION_KEY='+crypto.randomBytes(32).toString('hex'));
-        fs.writeFileSync(envFile,template,{flag:'wx'});
-        console.log('[OK] Created server/.env with unique secrets. Using the configured local XAMPP account; adjust DB_USER/DB_PASSWORD if authentication fails. Keep this file private.');
+    if(args.has('--reviewer')){
+        Object.assign(env,reviewerSecrets(root),{DB_NAME:'eserbisyo_reviewer',ESERBISYO_REVIEWER:'1',EMAIL_SERVICE_ENABLED:'false',RUN_CRON:'false',TRUST_PROXY:'false',VERIFICATION_BASE_URL:'http://127.0.0.1:'+port+'/verify'});
+        console.log('[REVIEWER] Local-only synthetic database; no Brevo delivery or Cloudflare tunnel.');
     }
+    if(args.has('--check-public')){if(!await checkPublic(publicBase,'http://127.0.0.1:'+port))process.exitCode=1;return;}
+    if(!fs.existsSync(path.join(server,'.env')))throw Error('server/.env missing; run start.bat --setup-env.');
     banner('Dependencies');
     if(!args.has('--check')){ensureDependencies(server);ensureDependencies(client);}
     banner('Database preflight');
@@ -166,12 +175,14 @@ async function main() {
     if(!args.has('--setup-only')&&dev && (port===5173 || !await portFree(5173)))throw Error('Frontend port 5173 is already in use. Stop the owning service before using --dev.');
     banner('Database migrations');
     command(process.execPath,['scripts/migrate.js'],server);
+    if(args.has('--reviewer'))command(process.execPath,['scripts/seed-reviewer.js'],server);
+    else command(process.execPath,['scripts/bootstrap-admin.js','superadmin','admin@example.invalid','--confirm','--if-empty'],server);
     if(args.has('--migrate-assets')) command(process.execPath,['scripts/migrate-assets.js'],server);
     if(!dev||args.has('--setup-only')){
         banner('Frontend production build');
         buildFrontend();
     }
-    if(args.has('--setup-only')){console.log('[OK] Database and frontend prepared. To provision the first administrator on a new database, see README.md.');return;}
+    if(args.has('--setup-only')){console.log('[OK] Database, initial accounts and frontend prepared. See README.md.');return;}
     banner('Backend');
     const startBackend=()=>start(process.execPath,['server.js'],server,{NODE_ENV:dev?'development':'production',ESERBISYO_DEV_FRONTEND:dev?'1':'0'});
     let backend=startBackend();
@@ -186,7 +197,7 @@ async function main() {
     await healthy(frontendUrl+'/',frontend||backend,'Frontend',isFrontend);
     if(dev)await healthy(frontendUrl+'/api/v1/health/db',frontend,'Frontend API proxy');
     console.log('[OK] Frontend ready: '+frontendUrl);
-    console.log('[INFO] Public hostname: '+publicBase);
+    if(!args.has('--local')&&!dev)console.log('[INFO] Public hostname: '+publicBase);
     if(dev){console.log('[INFO] Development mode: local frontend only; no tunnel launched.');}
     else if(!args.has('--local') && deployment.TUNNEL_NAME) {
         const binary=fs.existsSync(path.join(root,'cloudflared.exe'))?path.join(root,'cloudflared.exe'):'cloudflared';
@@ -194,7 +205,7 @@ async function main() {
         flags.push('run',deployment.TUNNEL_NAME);
         const tunnel=start(binary,flags,root);
         tunnel.once('exit',code=>console.warn('[TUNNEL] Existing named tunnel process exited ('+code+'). Local app remains available.'));
-    }else{console.log('[INFO] Existing Cloudflare service can route '+publicBase+' to http://127.0.0.1:'+port+'. No new tunnel launched.');}
+    }else if(!args.has('--local')){console.log('[INFO] Existing Cloudflare service can route '+publicBase+' to http://127.0.0.1:'+port+'. No new tunnel launched.');}
     if(!dev&&!args.has('--local'))await checkPublic(publicBase,backendUrl);
     console.log('[INFO] Ctrl+C stops only services started by this launcher. Keep this window open.');
     const onExit=(child,label)=>new Promise(resolve=>{
